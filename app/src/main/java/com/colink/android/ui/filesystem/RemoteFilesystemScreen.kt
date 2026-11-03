@@ -740,7 +740,7 @@ private fun FileEntryRow(
     val failed = download?.error != null || transfer?.status in setOf("failed", "rejected", "cancelled")
     val uploadTransfer = upload?.transfer
     val uploading = upload != null && upload.error == null &&
-        uploadTransfer?.status !in setOf("completed", "failed", "rejected", "cancelled")
+        uploadTransfer?.status !in setOf("completed", "unconfirmed", "failed", "rejected", "cancelled")
     val uploadFailed = upload?.error != null || uploadTransfer?.status in setOf("failed", "rejected", "cancelled")
     val uploadCancellable = uploadTransfer?.status in setOf("offered", "accepted", "sending")
     val uploadProgress = uploadTransfer
@@ -879,6 +879,7 @@ private fun remoteUploadStatus(upload: RemoteFilesystemUploadUi?): String? {
         "computing" -> stringResource(R.string.status_computing)
         "offered", "accepted" -> stringResource(R.string.status_offered)
         "sending" -> "${stringResource(R.string.status_sending)} ${formatBytes(transfer.transferredBytes.coerceIn(0L, transfer.fileSize))} / ${formatBytes(transfer.fileSize)}"
+        "unconfirmed" -> stringResource(R.string.status_unconfirmed)
         "failed" -> stringResource(R.string.status_failed)
         "rejected" -> stringResource(R.string.status_rejected)
         "cancelled" -> stringResource(R.string.status_cancelled)

@@ -281,6 +281,7 @@
     <string name="err_transfer_generic_format">転送に失敗しました: %1$s</string>
     <string name="err_transfer_timeout">転送がタイムアウトしました</string>
     <string name="err_transfer_relay_inactive">非アクティブのため転送がタイムアウトしました</string>
+    <string name="err_transfer_unconfirmed">相手から完了確認がありません。ファイルを受信済みか確認してください。</string>
     <string name="err_transfer_connection_closed">接続が切断されました</string>
     <string name="err_transfer_size_mismatch">ファイルサイズが一致しません</string>
     <string name="err_transfer_https_incomplete">HTTPS 転送が完了しませんでした</string>
@@ -382,6 +383,7 @@
     <string name="device_deleted">デバイスを削除しました</string>
     <string name="lan_trust_forgotten">LAN 信頼を削除しました</string>
     <string name="status_completed">完了</string>
+    <string name="status_unconfirmed">未確認（相手が受信済みの可能性があります）</string>
     <string name="status_receiving">受信中</string>
     <string name="status_sending">送信中</string>
     <string name="status_verifying">保存中</string>

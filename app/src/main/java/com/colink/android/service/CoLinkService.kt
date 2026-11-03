@@ -324,6 +324,7 @@ class CoLinkService : Service() {
         LocaleHelper.localized(this@CoLinkService).let { localizedContext ->
             when (status) {
                 "completed" -> localizedContext.getString(R.string.status_completed)
+                "unconfirmed" -> localizedContext.getString(R.string.status_unconfirmed)
                 "verifying" -> localizedContext.getString(R.string.status_verifying)
                 "failed" -> localizedContext.getString(R.string.status_failed)
                 "cancelled" -> localizedContext.getString(R.string.status_cancelled)

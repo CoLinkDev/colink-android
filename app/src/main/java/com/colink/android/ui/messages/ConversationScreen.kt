@@ -1055,6 +1055,7 @@ private fun TransferDetailRow(
 private fun statusLabel(status: String): String =
     when (status) {
         "completed" -> stringResource(R.string.status_completed)
+        "unconfirmed" -> stringResource(R.string.status_unconfirmed)
         "receiving" -> stringResource(R.string.status_receiving)
         "sending" -> stringResource(R.string.status_sending)
         "verifying" -> stringResource(R.string.status_verifying)

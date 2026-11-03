@@ -399,6 +399,7 @@ class LanWebSocketServer @Inject constructor(
                     copyRange(input, this, contentLength) { copiedBytes ->
                         transfer.reportProgress(start + copiedBytes)
                     }
+                    transfer.reportProgress(start + contentLength)
                 }
             }
         } finally {

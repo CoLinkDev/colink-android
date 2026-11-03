@@ -281,6 +281,7 @@
     <string name="err_transfer_generic_format">Übertragung fehlgeschlagen: %1$s</string>
     <string name="err_transfer_timeout">Zeitüberschreitung bei der Übertragung</string>
     <string name="err_transfer_relay_inactive">Zeitüberschreitung bei der Übertragung wegen Inaktivität</string>
+    <string name="err_transfer_unconfirmed">Der Empfänger hat den Abschluss nicht bestätigt. Prüfen Sie, ob die Datei empfangen wurde.</string>
     <string name="err_transfer_connection_closed">Verbindung geschlossen</string>
     <string name="err_transfer_size_mismatch">Dateigröße stimmt nicht überein</string>
     <string name="err_transfer_https_incomplete">HTTPS-Übertragung wurde nicht abgeschlossen</string>
@@ -382,6 +383,7 @@
     <string name="device_deleted">Gerät gelöscht</string>
     <string name="lan_trust_forgotten">LAN-Vertrauen entfernt</string>
     <string name="status_completed">Abgeschlossen</string>
+    <string name="status_unconfirmed">Unbestätigt (der Empfänger hat die Datei möglicherweise erhalten)</string>
     <string name="status_receiving">Empfangen</string>
     <string name="status_sending">Senden</string>
     <string name="status_verifying">Speichern</string>

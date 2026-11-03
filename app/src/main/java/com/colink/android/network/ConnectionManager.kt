@@ -255,7 +255,11 @@ private const val FILE_V3_RELAY_ACK_INTERVAL_CHUNKS = 4L
 private const val FILE_V3_RELAY_ACK_INTERVAL_MILLIS = 500L
 private const val TRANSFER_PROGRESS_INTERVAL_MILLIS = 500L
 private const val FILE_V3_RELAY_RETRANSMIT_TIMEOUT_MILLIS = 2_000L
-private const val FILE_V3_RELAY_IDLE_TIMEOUT_MILLIS = 30 * 60 * 1_000L
+private const val FILE_V3_RELAY_IDLE_TIMEOUT_MILLIS = 2 * 60 * 1_000L
+private const val FILE_V3_TERMINAL_RETRY_WINDOW_MILLIS = 2 * 60 * 1_000L
+private const val FILE_V3_DONE_TIMEOUT_BASE_MILLIS = 30_000L
+private const val FILE_V3_DONE_TIMEOUT_STEP_BYTES = 200L * 1024L * 1024L
+private const val FILE_V3_DONE_TIMEOUT_MAX_MILLIS = 10 * 60 * 1_000L
 private const val SWIM_PERIOD_MILLIS = 5_000L
 private const val SWIM_SUSPECT_TIMEOUT_MILLIS = 3_000L
 private const val SWIM_MAX_GOSSIP = 10
@@ -353,6 +357,14 @@ internal fun shouldRefreshMdnsDiscovery(
 ): Boolean =
     endpointIp != sourceIp &&
         (previousRefreshAt == null || now - previousRefreshAt >= MDNS_REFRESH_MIN_INTERVAL_MILLIS)
+
+internal fun fileV3DoneTimeoutMillis(fileSize: Long): Long {
+    val normalizedSize = fileSize.coerceAtLeast(0)
+    val extraSeconds = normalizedSize / FILE_V3_DONE_TIMEOUT_STEP_BYTES +
+        if (normalizedSize % FILE_V3_DONE_TIMEOUT_STEP_BYTES == 0L) 0L else 1L
+    return (FILE_V3_DONE_TIMEOUT_BASE_MILLIS + extraSeconds * 1_000L)
+        .coerceAtMost(FILE_V3_DONE_TIMEOUT_MAX_MILLIS)
+}
 
 internal fun cloudBackoffDelay(attempt: Int): Long =
     when {
@@ -496,6 +508,7 @@ class ConnectionManager @Inject constructor(
     private val incomingTransfers = ConcurrentHashMap<String, IncomingTransferState>()
     private val outgoingTransfers = ConcurrentHashMap<String, OutgoingTransferState>()
     private val fileTransferProtocols = ConcurrentHashMap<String, FileTransferProtocol>()
+    private val fileV3TerminalControls = ConcurrentHashMap<String, FileV3TerminalControlState>()
     private val incomingFileOfferCorrelationIds = ConcurrentHashMap<String, String>()
     private val pendingFilesystemRequests = ConcurrentHashMap<String, PendingFilesystemRequest>()
     private val pendingFilesystemUploads = ConcurrentHashMap<String, PendingFilesystemUpload>()
@@ -635,6 +648,7 @@ class ConnectionManager @Inject constructor(
         cameraPendingLanReady.clear()
         cameraFrameSending.clear()
         outgoingTransfers.clear()
+        fileV3TerminalControls.clear()
         pendingFilesystemDownloads.clear()
         _remoteFilesystemDownloads.value = emptyMap()
         _remoteFilesystemUploads.value = emptyMap()
@@ -1448,6 +1462,7 @@ class ConnectionManager @Inject constructor(
             }
         }
         flushPendingLanSends(deviceId)
+        retryFileV3TerminalControls("lan", deviceId)
         deviceRepository.listLocalDevices()
     }
 
@@ -4038,6 +4053,9 @@ class ConnectionManager @Inject constructor(
             outgoing.lastActivityAt = System.currentTimeMillis()
         }
         outgoing.finishSent = true
+        if (outgoing.protocol == FileTransferProtocol.V3) {
+            scheduleFileV3DoneTimeout(sessionId)
+        }
     }
 
     private suspend fun handleFileReady(fromDeviceId: String, business: BusinessEnvelope) {
@@ -4139,7 +4157,10 @@ class ConnectionManager @Inject constructor(
         }.getOrNull() ?: return
         val state = incomingTransfers[payload.sessionId]
             ?.takeIf { it.protocol == FileTransferProtocol.V3 }
-            ?: return
+        if (state == null) {
+            resendCompletedFileV3Done(payload.sessionId, fromDeviceId, route)
+            return
+        }
         val transfer = fileTransferRepository.get(payload.sessionId) ?: return
         if (transfer.deviceId != fromDeviceId || state.route != "cloud") {
             cancelTransfer(payload.sessionId, REASON_TRANSFER_GENERIC, "Invalid relay transfer finish")
@@ -4385,6 +4406,88 @@ class ConnectionManager @Inject constructor(
         sendLan = { sendViaLan(targetDeviceId, business, correlationId, envelopeId) },
         sendCloud = { sendViaCloud(targetDeviceId, business, correlationId, envelopeId) },
     )
+
+    private fun fileV3TerminalKey(type: String, sessionId: String): String = "$type:$sessionId"
+
+    private fun rememberFileV3TerminalControl(
+        sessionId: String,
+        targetDeviceId: String,
+        controlRoute: String,
+        business: BusinessEnvelope,
+    ) {
+        val key = fileV3TerminalKey(business.type, sessionId)
+        val expiresAt = System.currentTimeMillis() + FILE_V3_TERMINAL_RETRY_WINDOW_MILLIS
+        fileV3TerminalControls[key] = FileV3TerminalControlState(
+            sessionId = sessionId,
+            deviceId = targetDeviceId,
+            route = controlRoute,
+            message = business,
+            expiresAt = expiresAt,
+        )
+        scope.launch {
+            delay(FILE_V3_TERMINAL_RETRY_WINDOW_MILLIS)
+            val pending = fileV3TerminalControls[key]
+            if (pending?.expiresAt == expiresAt && fileV3TerminalControls.remove(key, pending)) {
+                CoLinkLog.w(
+                    "Transfer",
+                    "stopped retrying v3 terminal control session=${CoLinkLog.shortId(sessionId)} type=${business.type}",
+                )
+            }
+        }
+    }
+
+    private suspend fun sendFileV3TerminalControl(
+        sessionId: String,
+        targetDeviceId: String,
+        controlRoute: String,
+        business: BusinessEnvelope,
+    ) {
+        rememberFileV3TerminalControl(sessionId, targetDeviceId, controlRoute, business)
+        runCatching { sendFileV3Control(targetDeviceId, controlRoute, business) }
+            .onFailure { error ->
+                CoLinkLog.w(
+                    "Transfer",
+                    "v3 terminal control deferred session=${CoLinkLog.shortId(sessionId)} route=$controlRoute",
+                    error,
+                )
+            }
+    }
+
+    private suspend fun retryFileV3TerminalControls(route: String, deviceId: String? = null) {
+        val now = System.currentTimeMillis()
+        fileV3TerminalControls.entries.removeIf { it.value.expiresAt <= now }
+        fileV3TerminalControls.values
+            .filter { it.route == route && (deviceId == null || it.deviceId == deviceId) }
+            .forEach { pending ->
+                runCatching { sendFileV3Control(pending.deviceId, pending.route, pending.message) }
+                    .onFailure { error ->
+                        CoLinkLog.d(
+                            "Transfer",
+                            "v3 terminal control retry pending session=${CoLinkLog.shortId(pending.sessionId)} route=${pending.route}: ${error.message}",
+                        )
+                    }
+            }
+    }
+
+    private suspend fun resendCompletedFileV3Done(
+        sessionId: String,
+        deviceId: String,
+        route: String,
+    ): Boolean {
+        val pending = fileV3TerminalControls[fileV3TerminalKey(FILE_V3_DONE_TYPE, sessionId)]
+            ?.takeIf {
+                it.deviceId == deviceId && it.route == route && it.expiresAt > System.currentTimeMillis()
+            }
+            ?: return false
+        runCatching { sendFileV3Control(deviceId, route, pending.message) }
+            .onFailure { error ->
+                CoLinkLog.d(
+                    "Transfer",
+                    "repeated v3 done remains pending session=${CoLinkLog.shortId(sessionId)}: ${error.message}",
+                )
+            }
+        return true
+    }
 
     private suspend fun sendFileV3Control(
         targetDeviceId: String,
@@ -4685,8 +4788,7 @@ class ConnectionManager @Inject constructor(
             ),
         )
         if (state.protocol == FileTransferProtocol.V3) {
-            runCatching { sendFileV3Control(state.deviceId, state.route, done) }
-                .onFailure { error -> CoLinkLog.w("Transfer", "failed to send v3 completion", error) }
+            sendFileV3TerminalControl(sessionId, state.deviceId, state.route, done)
         } else {
             sendBusinessMessage(targetDeviceId = state.deviceId, business = done)
         }
@@ -4993,6 +5095,7 @@ class ConnectionManager @Inject constructor(
                         _cloudState.value = CloudConnectionState(CloudStatus.Connected)
                         CoLinkLog.i("Cloud", "cloud websocket connected")
                         connectionScope.launch {
+                            retryFileV3TerminalControls("cloud")
                             val session = authRepository.currentSession().getOrNull() ?: return@launch
                             deviceRepository.ensureDeviceIdentity(session).getOrThrow()
                             deviceRepository.syncPendingDeviceKey(session)
@@ -5348,17 +5451,18 @@ class ConnectionManager @Inject constructor(
                 it.protocol == FileTransferProtocol.V3 && it.controlRoute == "lan"
             }
             ?: return
-        outgoing.progressMutex.withLock {
+        val dataSent = outgoing.progressMutex.withLock {
             if (outgoingTransfers[sessionId] !== outgoing) {
-                return@withLock
+                return@withLock false
             }
-            val transfer = fileTransferRepository.get(sessionId) ?: return@withLock
+            val transfer = fileTransferRepository.get(sessionId) ?: return@withLock false
             if (
                 transfer.status != "sending" ||
                     transfer.route != "lan" ||
-                    transferredBytes <= transfer.transferredBytes
+                    transferredBytes < transfer.transferredBytes ||
+                    (transferredBytes == transfer.transferredBytes && transfer.fileSize > 0)
             ) {
-                return@withLock
+                return@withLock false
             }
             require(transferredBytes <= transfer.fileSize) {
                 "LAN HTTPS upload exceeds the offered file size"
@@ -5367,6 +5471,51 @@ class ConnectionManager @Inject constructor(
                 sessionId = sessionId,
                 transferredBytes = transferredBytes,
                 updatedAt = System.currentTimeMillis(),
+            )
+            transferredBytes >= transfer.fileSize
+        }
+        if (dataSent) {
+            scheduleFileV3DoneTimeout(sessionId)
+        }
+    }
+
+    private fun scheduleFileV3DoneTimeout(sessionId: String) {
+        val outgoing = outgoingTransfers[sessionId]
+            ?.takeIf { it.protocol == FileTransferProtocol.V3 }
+            ?: return
+        synchronized(outgoing) {
+            if (outgoing.completionWaitStarted) {
+                return
+            }
+            outgoing.completionWaitStarted = true
+        }
+        scope.launch {
+            val transfer = fileTransferRepository.get(sessionId) ?: return@launch
+            delay(fileV3DoneTimeoutMillis(transfer.fileSize))
+            if (outgoingTransfers[sessionId] !== outgoing || !outgoing.completionWaitStarted) {
+                return@launch
+            }
+            val current = fileTransferRepository.get(sessionId) ?: return@launch
+            if (current.status != "sending") {
+                return@launch
+            }
+            if (!outgoingTransfers.remove(sessionId, outgoing)) {
+                return@launch
+            }
+            ackSignals.remove(sessionId)?.complete(Unit)
+            cleanupFileTransferEndpoint(sessionId, FileTransferProtocol.V3)
+            fileTransferProtocols.remove(sessionId, FileTransferProtocol.V3)
+            fileTransferRepository.save(
+                current.copy(
+                    status = "unconfirmed",
+                    transferredBytes = current.fileSize,
+                    error = localizedTransferError(R.string.err_transfer_unconfirmed),
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            CoLinkLog.w(
+                "Transfer",
+                "v3 completion was not confirmed session=${CoLinkLog.shortId(sessionId)}",
             )
         }
     }
@@ -5397,7 +5546,10 @@ class ConnectionManager @Inject constructor(
                         it.protocol == FileTransferProtocol.V3 && it.controlRoute == "cloud"
                     }
                     ?: return@launch
-                if (System.currentTimeMillis() - outgoing.lastActivityAt >= FILE_V3_RELAY_IDLE_TIMEOUT_MILLIS) {
+                if (
+                    !outgoing.completionWaitStarted &&
+                    System.currentTimeMillis() - outgoing.lastActivityAt >= FILE_V3_RELAY_IDLE_TIMEOUT_MILLIS
+                ) {
                     cancelTransfer(
                         sessionId,
                         REASON_TRANSFER_GENERIC,
@@ -5750,7 +5902,7 @@ class ConnectionManager @Inject constructor(
                 ),
             )
             if (protocol == FileTransferProtocol.V3) {
-                sendFileV3Control(transfer.deviceId, controlRoute, cancel)
+                sendFileV3TerminalControl(sessionId, transfer.deviceId, controlRoute, cancel)
             } else {
                 sendBusinessMessage(targetDeviceId = transfer.deviceId, business = cancel).getOrThrow()
             }
@@ -6208,8 +6360,17 @@ private data class OutgoingTransferState(
     @Volatile var acknowledgedChunks: Long = 0,
     @Volatile var transferConnection: TransferConnection? = null,
     @Volatile var finishSent: Boolean = false,
+    @Volatile var completionWaitStarted: Boolean = false,
     @Volatile var lastActivityAt: Long = System.currentTimeMillis(),
     val progressMutex: Mutex = Mutex(),
+)
+
+private data class FileV3TerminalControlState(
+    val sessionId: String,
+    val deviceId: String,
+    val route: String,
+    val message: BusinessEnvelope,
+    val expiresAt: Long,
 )
 
 private data class PendingLanSend(

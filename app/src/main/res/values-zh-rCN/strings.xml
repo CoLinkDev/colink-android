@@ -281,6 +281,7 @@
     <string name="err_transfer_generic_format">传输失败：%1$s</string>
     <string name="err_transfer_timeout">传输超时</string>
     <string name="err_transfer_relay_inactive">传输超时，网络不活跃</string>
+    <string name="err_transfer_unconfirmed">对方未确认完成，请检查对方是否已收到文件。</string>
     <string name="err_transfer_connection_closed">连接已断开</string>
     <string name="err_transfer_size_mismatch">文件大小不匹配</string>
     <string name="err_transfer_https_incomplete">HTTPS 传输未完成</string>
@@ -382,6 +383,7 @@
     <string name="device_deleted">设备已删除</string>
     <string name="lan_trust_forgotten">已忘记局域网信任</string>
     <string name="status_completed">已完成</string>
+    <string name="status_unconfirmed">未确认（对方可能已收到）</string>
     <string name="status_receiving">接收中</string>
     <string name="status_sending">发送中</string>
     <string name="status_verifying">保存中</string>

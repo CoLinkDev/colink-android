@@ -281,6 +281,7 @@
     <string name="err_transfer_generic_format">전송에 실패했습니다: %1$s</string>
     <string name="err_transfer_timeout">전송 시간이 초과되었습니다</string>
     <string name="err_transfer_relay_inactive">활동이 없어 전송 시간이 초과되었습니다</string>
+    <string name="err_transfer_unconfirmed">상대 기기에서 완료를 확인하지 않았습니다. 파일 수신 여부를 확인하세요.</string>
     <string name="err_transfer_connection_closed">연결이 끊어졌습니다</string>
     <string name="err_transfer_size_mismatch">파일 크기가 일치하지 않습니다</string>
     <string name="err_transfer_https_incomplete">HTTPS 전송이 완료되지 않았습니다</string>
@@ -382,6 +383,7 @@
     <string name="device_deleted">기기를 삭제했습니다</string>
     <string name="lan_trust_forgotten">LAN 신뢰를 삭제했습니다</string>
     <string name="status_completed">완료됨</string>
+    <string name="status_unconfirmed">확인되지 않음(상대가 받았을 수 있음)</string>
     <string name="status_receiving">받는 중</string>
     <string name="status_sending">보내는 중</string>
     <string name="status_verifying">저장 중</string>

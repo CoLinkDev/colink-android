@@ -281,6 +281,7 @@
     <string name="err_transfer_generic_format">Не удалось выполнить передачу: %1$s</string>
     <string name="err_transfer_timeout">Превышено время передачи</string>
     <string name="err_transfer_relay_inactive">Превышено время передачи из-за неактивности</string>
+    <string name="err_transfer_unconfirmed">Получатель не подтвердил завершение. Проверьте, был ли файл получен.</string>
     <string name="err_transfer_connection_closed">Соединение закрыто</string>
     <string name="err_transfer_size_mismatch">Размер файла не совпадает</string>
     <string name="err_transfer_https_incomplete">HTTPS-передача не завершена</string>
@@ -382,6 +383,7 @@
     <string name="device_deleted">Устройство удалено</string>
     <string name="lan_trust_forgotten">Доверие LAN удалено</string>
     <string name="status_completed">Завершено</string>
+    <string name="status_unconfirmed">Не подтверждено (получатель, возможно, уже получил файл)</string>
     <string name="status_receiving">Получение</string>
     <string name="status_sending">Отправка</string>
     <string name="status_verifying">Сохранение</string>
