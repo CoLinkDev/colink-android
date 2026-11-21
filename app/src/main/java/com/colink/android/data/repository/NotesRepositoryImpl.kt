@@ -1895,7 +1895,7 @@ class NotesRepositoryImpl @Inject constructor(
 
     private fun normalizeTagName(name: String): String {
         val nfc = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
-        val folded = android.icu.text.CaseMap.fold().apply(nfc)
+        val folded = android.icu.lang.UCharacter.foldCase(nfc, true)
         return java.text.Normalizer.normalize(folded, java.text.Normalizer.Form.NFC)
     }
 

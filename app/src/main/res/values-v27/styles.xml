@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.CoLink" parent="Base.Theme.CoLink">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

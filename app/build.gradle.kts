@@ -276,7 +276,11 @@ tasks.matching { task ->
     dependsOn(syncReleaseCastBoardAssets)
 }
 
-tasks.matching { task -> task.name == "mergeDebugAssets" }.configureEach {
+tasks.matching { task ->
+    task.name == "mergeDebugAssets" ||
+        task.name == "lintAnalyzeDebug" ||
+        task.name == "generateDebugLintReportModel"
+}.configureEach {
     dependsOn(syncDebugCastBoardAssets)
 }
 

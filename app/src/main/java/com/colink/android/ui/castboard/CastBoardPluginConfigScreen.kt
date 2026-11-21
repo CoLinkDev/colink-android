@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -136,7 +137,7 @@ fun CastBoardPluginConfigScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val plugin = plugins.firstOrNull { it.manifest.id == viewModel.pluginId }
     val schema = plugin?.manifest?.configSchema
-    val locale = context.resources.configuration.locales[0].toLanguageTag()
+    val locale = LocalConfiguration.current.locales[0].toLanguageTag()
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->

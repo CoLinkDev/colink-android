@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -163,9 +164,9 @@ fun CastBoardHostScreen(
         uri?.let(viewModel::importPlugin)
     }
     var pendingDelete by remember { mutableStateOf<CastBoardPluginItem?>(null) }
-    val locale = context.resources.configuration.locales[0].toLanguageTag()
+    val locale = LocalConfiguration.current.locales[0].toLanguageTag()
 
-    LaunchedEffect(viewModel) {
+    LaunchedEffect(viewModel, locale) {
         viewModel.events.collect { event ->
             when (event) {
                 is CastBoardHostEvent.Imported -> Toast.makeText(
