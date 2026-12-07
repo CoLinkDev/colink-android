@@ -12,6 +12,7 @@ import com.colink.android.data.local.db.dao.NoteDao
 import com.colink.android.data.local.db.dao.NoteSyncKvDao
 import com.colink.android.data.local.db.dao.NoteTagDao
 import com.colink.android.data.local.db.dao.TrustedPeerKeyDao
+import com.colink.android.data.local.db.dao.TrafficEventDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -42,6 +43,10 @@ object DatabaseModule {
                 CoLinkDatabase.MIGRATION_13_14,
                 CoLinkDatabase.MIGRATION_14_15,
                 CoLinkDatabase.MIGRATION_15_16,
+                CoLinkDatabase.MIGRATION_16_17,
+                CoLinkDatabase.MIGRATION_17_18,
+                CoLinkDatabase.MIGRATION_18_19,
+                CoLinkDatabase.MIGRATION_19_20,
             )
             .build()
 
@@ -80,4 +85,8 @@ object DatabaseModule {
     @Provides
     fun provideNoteSyncKvDao(database: CoLinkDatabase): NoteSyncKvDao =
         database.noteSyncKvDao()
+
+    @Provides
+    fun provideTrafficEventDao(database: CoLinkDatabase): TrafficEventDao =
+        database.trafficEventDao()
 }

@@ -31,7 +31,7 @@ class DiagnosticLogStore @Inject constructor(
         record(
             level = "INFO",
             component = "App",
-            message = "started version=${BuildConfig.VERSION_NAME} debug=${BuildConfig.DEBUG} sdk=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER}/${Build.MODEL}",
+            message = "started version=${BuildConfig.VERSION_NAME} dev=${BuildConfig.DEV_BUILD} type=${BuildConfig.BUILD_TYPE} sdk=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER}/${Build.MODEL}",
         )
         reportPreviousCrash()
         installCrashMarker()

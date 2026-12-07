@@ -16,7 +16,7 @@ class DeviceNameProvider @Inject constructor(
 ) {
     fun defaultDeviceName(): String {
         val baseName = systemDeviceName() ?: modelDeviceName()
-        return if (BuildConfig.DEBUG) {
+        return if (BuildConfig.DEV_BUILD) {
             "${baseName}Debug"
         } else {
             baseName

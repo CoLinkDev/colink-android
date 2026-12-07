@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.colink.android.R
 import com.colink.android.data.local.datastore.SettingsDataStore
 import com.colink.android.data.local.diagnostics.DiagnosticLogStore
+import com.colink.android.developer.DeveloperModeManager
 import com.colink.android.domain.model.AppUpdate
 import com.colink.android.domain.model.AppSettings
 import com.colink.android.domain.model.UpdateDownloadState
@@ -41,6 +42,7 @@ class SettingsViewModel @Inject constructor(
     private val settingsDataStore: SettingsDataStore,
     private val connectionManager: ConnectionManager,
     private val diagnosticLogStore: DiagnosticLogStore,
+    private val developerModeManager: DeveloperModeManager,
     private val updateRepository: UpdateRepository,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings> =
@@ -48,6 +50,13 @@ class SettingsViewModel @Inject constructor(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
             AppSettings(serverUrl = ""),
+        )
+
+    val developerModeEnabled: StateFlow<Boolean> =
+        developerModeManager.enabled.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            false,
         )
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -94,6 +103,25 @@ class SettingsViewModel @Inject constructor(
                 settingsDataStore.saveSettings(current.copy(autoAcceptFileOffers = enabled))
             }
         }
+    }
+
+    fun enableDeveloperMode() {
+        developerModeManager.setEnabled(true)
+        val localizedContext = LocaleHelper.localized(context)
+        _uiState.update {
+            it.copy(message = localizedContext.getString(R.string.developer_mode_enabled_message))
+        }
+    }
+
+    fun showDeveloperUnlockCountdown(remaining: Int) {
+        val localizedContext = LocaleHelper.localized(context)
+        _uiState.update {
+            it.copy(message = localizedContext.getString(R.string.developer_unlock_remaining, remaining))
+        }
+    }
+
+    fun setDeveloperModeEnabled(enabled: Boolean) {
+        developerModeManager.setEnabled(enabled)
     }
 
     fun clearMessage() {

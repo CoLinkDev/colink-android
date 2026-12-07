@@ -10,6 +10,7 @@ import com.colink.android.domain.model.FileTransfer
 import com.colink.android.domain.repository.DeviceRepository
 import com.colink.android.domain.repository.FileTransferRepository
 import com.colink.android.network.ConnectionManager
+import com.colink.android.network.filev4.FileV4Selection
 import com.colink.android.util.LocaleHelper
 import com.colink.android.network.transfer.buildFileOffer
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -99,36 +100,83 @@ class TransfersViewModel @Inject constructor(
     }
 
     fun send(contentResolver: ContentResolver, targetDeviceId: String?, uri: Uri?) {
+        sendBatch(contentResolver, targetDeviceId, uri?.let(::listOf).orEmpty())
+    }
+
+    fun sendBatch(contentResolver: ContentResolver, targetDeviceId: String?, uris: List<Uri>) {
         val localizedContext = LocaleHelper.localized(context)
         viewModelScope.launch(Dispatchers.IO) {
-            if (targetDeviceId == null || uri == null) {
+            if (targetDeviceId == null || uris.isEmpty()) {
                 _uiState.update {
                     it.copy(message = localizedContext.getString(R.string.toast_select_device_and_file))
                 }
                 return@launch
             }
             _uiState.update { it.copy(message = null) }
-            val prepared = connectionManager
-                .beginOutgoingTransfer(contentResolver, targetDeviceId, uri)
-                .getOrElse {
-                    _uiState.update { state -> state.copy(message = it.message) }
+            when (connectionManager.selectFileTransfer(targetDeviceId)) {
+                FileV4Selection.V4 -> {
+                    val result = connectionManager.sendFileV4(targetDeviceId, uris)
+                    _uiState.update { state -> state.copy(message = result.exceptionOrNull()?.message) }
                     return@launch
                 }
-            val offer = runCatching {
-                buildFileOffer(
-                    contentResolver,
-                    uri,
-                    prepared.algorithm,
-                    prepared.sessionId,
-                )
-            }.getOrElse {
-                connectionManager.failOutgoingTransfer(prepared.sessionId, it.message)
-                _uiState.update { state -> state.copy(message = it.message) }
+                FileV4Selection.RouteUnavailable -> {
+                    _uiState.update { state ->
+                        state.copy(message = localizedContext.getString(R.string.file_v4_route_unavailable))
+                    }
+                    return@launch
+                }
+                FileV4Selection.Legacy -> Unit
+            }
+            if (uris.size != 1) {
+                _uiState.update { state ->
+                    state.copy(message = localizedContext.getString(R.string.file_v4_multiple_unsupported))
+                }
                 return@launch
             }
-            val result = connectionManager.sendFileOffer(targetDeviceId, offer)
+            sendLegacy(contentResolver, targetDeviceId, uris.single(), localizedContext)
+        }
+    }
+
+    fun sendTree(targetDeviceId: String?, treeUri: Uri?) {
+        val localizedContext = LocaleHelper.localized(context)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (targetDeviceId == null || treeUri == null) {
+                _uiState.update { it.copy(message = localizedContext.getString(R.string.toast_select_device_and_file)) }
+                return@launch
+            }
+            _uiState.update { it.copy(message = null) }
+            val result = connectionManager.sendFileV4Tree(targetDeviceId, treeUri)
             _uiState.update { state -> state.copy(message = result.exceptionOrNull()?.message) }
         }
+    }
+
+    private suspend fun sendLegacy(
+        contentResolver: ContentResolver,
+        targetDeviceId: String,
+        uri: Uri,
+        localizedContext: Context,
+    ) {
+
+        val prepared = connectionManager
+            .beginOutgoingTransfer(contentResolver, targetDeviceId, uri)
+            .getOrElse {
+                _uiState.update { state -> state.copy(message = it.message) }
+                return
+            }
+        val offer = runCatching {
+            buildFileOffer(
+                contentResolver,
+                uri,
+                prepared.algorithm,
+                prepared.sessionId,
+            )
+        }.getOrElse {
+            connectionManager.failOutgoingTransfer(prepared.sessionId, it.message)
+            _uiState.update { state -> state.copy(message = it.message) }
+            return
+        }
+        val result = connectionManager.sendFileOffer(targetDeviceId, offer)
+        _uiState.update { state -> state.copy(message = result.exceptionOrNull()?.message) }
     }
 
     fun clearMessage() {

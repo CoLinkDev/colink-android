@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -99,6 +100,14 @@ import com.colink.android.ui.devices.DevicesViewModel
 import com.colink.android.ui.components.DestinationDeviceDialog
 import com.colink.android.ui.components.LoadingScreen
 import com.colink.android.ui.devices.DeviceListScreen
+import com.colink.android.developer.DeveloperRoutePlane
+import com.colink.android.ui.developer.DeveloperActivePopup
+import com.colink.android.ui.developer.DeveloperFaultSubScreen
+import com.colink.android.ui.developer.DeveloperFaultTransport
+import com.colink.android.ui.developer.DeveloperRoutingSubScreen
+import com.colink.android.ui.developer.DeveloperScreen
+import com.colink.android.ui.developer.TrafficLogScreen
+import com.colink.android.ui.developer.TrafficMonitorSheet
 import com.colink.android.ui.filesystem.RemoteFilesystemScreen
 import com.colink.android.ui.messages.ConversationScreen
 import com.colink.android.ui.messages.MessagesViewModel
@@ -139,6 +148,8 @@ fun CoLinkNavGraph(
     val onboardingCompleted by viewModel.onboardingCompleted.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
+    val developerActiveItems by viewModel.developerActiveItems.collectAsStateWithLifecycle()
+    val trafficRecording by viewModel.trafficRecording.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(bootstrapping, onboardingCompleted) {
@@ -161,6 +172,9 @@ fun CoLinkNavGraph(
                 accountEmail = viewModel.accountEmail,
                 serverUrl = viewModel.serverUrl,
                 onLogout = viewModel::logout,
+                developerActiveItems = developerActiveItems,
+                trafficRecording = trafficRecording,
+                onResetDeveloperBehavior = viewModel::resetDeveloperBehavior,
                 launchTarget = launchTarget,
                 onLaunchTargetConsumed = onLaunchTargetConsumed,
                 modifier = modifier,
@@ -235,6 +249,9 @@ private fun MainScaffold(
     accountEmail: StateFlow<String>,
     serverUrl: StateFlow<String>,
     onLogout: () -> Unit,
+    developerActiveItems: List<com.colink.android.developer.DeveloperActiveItem>,
+    trafficRecording: Boolean,
+    onResetDeveloperBehavior: () -> Unit,
     launchTarget: LaunchTarget?,
     onLaunchTargetConsumed: () -> Unit,
     modifier: Modifier = Modifier,
@@ -243,6 +260,12 @@ private fun MainScaffold(
     val rootNavController = rememberNavController()
     val nestedNavController = rememberNavController()
     var handledLaunchTargetToken by remember { mutableStateOf<Long?>(null) }
+    val rootBackStackEntry by rootNavController.currentBackStackEntryAsState()
+    val currentRootRoute = rootBackStackEntry?.destination?.route
+    val onDeveloperRoute = currentRootRoute?.startsWith("developer") == true
+    var showTrafficSheet by rememberSaveable { mutableStateOf(false) }
+    var popupFractionX by rememberSaveable { mutableStateOf<Float?>(null) }
+    var popupFractionY by rememberSaveable { mutableStateOf<Float?>(null) }
 
     fun requestSecondaryPage(route: String) {
         val currentEntry = rootNavController.currentBackStackEntry
@@ -271,15 +294,16 @@ private fun MainScaffold(
         onLaunchTargetConsumed()
     }
 
-    NavHost(
-        navController = rootNavController,
-        startDestination = "main",
-        modifier = modifier,
-        enterTransition = { sharedAxisPageEnterTransition(forward = true) },
-        exitTransition = { sharedAxisPageExitTransition(forward = true) },
-        popEnterTransition = { sharedAxisPageEnterTransition(forward = false) },
-        popExitTransition = { sharedAxisPageExitTransition(forward = false) },
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = rootNavController,
+            startDestination = "main",
+            modifier = modifier,
+            enterTransition = { sharedAxisPageEnterTransition(forward = true) },
+            exitTransition = { sharedAxisPageExitTransition(forward = true) },
+            popEnterTransition = { sharedAxisPageEnterTransition(forward = false) },
+            popExitTransition = { sharedAxisPageExitTransition(forward = false) },
+        ) {
         composable(route = "main") {
             val devicesViewModel: DevicesViewModel = hiltViewModel()
             val isAuthenticated by authenticated.collectAsStateWithLifecycle()
@@ -363,6 +387,50 @@ private fun MainScaffold(
                     onDismiss = { showAccountDialog = false },
                 )
             }
+        }
+
+        composable(route = "developer") {
+            DeveloperScreen(
+                onBack = { rootNavController.popBackStack() },
+                onOpenRouting = { plane ->
+                    requestSecondaryPage(
+                        if (plane == DeveloperRoutePlane.Messages) "developer/routing/messages" else "developer/routing/files",
+                    )
+                },
+                onOpenFault = { transport ->
+                    requestSecondaryPage("developer/fault/$transport")
+                },
+                onOpenTraffic = { requestSecondaryPage("developer/traffic") },
+            )
+        }
+
+        composable(route = "developer/routing/messages") {
+            DeveloperRoutingSubScreen(
+                plane = DeveloperRoutePlane.Messages,
+                onBack = { rootNavController.popBackStack() },
+            )
+        }
+
+        composable(route = "developer/routing/files") {
+            DeveloperRoutingSubScreen(
+                plane = DeveloperRoutePlane.Files,
+                onBack = { rootNavController.popBackStack() },
+            )
+        }
+
+        composable(
+            route = "developer/fault/{transport}",
+            arguments = listOf(navArgument("transport") { type = NavType.StringType }),
+        ) { entry ->
+            val transport = DeveloperFaultTransport.fromRoute(entry.arguments?.getString("transport"))
+            DeveloperFaultSubScreen(
+                transport = transport,
+                onBack = { rootNavController.popBackStack() },
+            )
+        }
+
+        composable(route = "developer/traffic") {
+            TrafficLogScreen(onBack = { rootNavController.popBackStack() })
         }
 
         composable(route = "device/{deviceId}") { entry ->
@@ -453,6 +521,41 @@ private fun MainScaffold(
             )
         }
 
+        }
+
+        if (!onDeveloperRoute && (developerActiveItems.isNotEmpty() || trafficRecording)) {
+            val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val popupBottomPadding = when {
+                currentRootRoute != "main" -> 76.dp
+                isLandscape -> 20.dp
+                else -> 92.dp
+            }
+            DeveloperActivePopup(
+                items = developerActiveItems,
+                trafficRecording = trafficRecording,
+                onResetAll = onResetDeveloperBehavior,
+                onOpenDeveloper = { section ->
+                    val route = when (section) {
+                        "messages" -> "developer/routing/messages"
+                        "files" -> "developer/routing/files"
+                        "lan", "cloud", "tunnel", "server" -> "developer/fault/$section"
+                        else -> "developer"
+                    }
+                    requestSecondaryPage(route)
+                },
+                onOpenTraffic = { showTrafficSheet = true },
+                defaultBottomPadding = popupBottomPadding,
+                dragFractionX = popupFractionX,
+                dragFractionY = popupFractionY,
+                onDragFractionChange = { x, y ->
+                    popupFractionX = x
+                    popupFractionY = y
+                },
+            )
+        }
+    }
+    if (showTrafficSheet) {
+        TrafficMonitorSheet(onDismiss = { showTrafficSheet = false })
     }
 }
 
@@ -705,7 +808,9 @@ private fun MainTopLevelNavHost(
         }
         composable("settings") {
             Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                SettingsScreen()
+                SettingsScreen(
+                    onOpenDeveloper = { requestSecondaryPage("developer") },
+                )
             }
         }
         composable("notes") {

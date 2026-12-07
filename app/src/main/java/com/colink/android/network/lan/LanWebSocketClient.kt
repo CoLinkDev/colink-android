@@ -1,5 +1,6 @@
 package com.colink.android.network.lan
 
+import com.colink.android.developer.TrafficMonitor
 import com.colink.android.crypto.Handshake
 import com.colink.android.crypto.LanSessionCrypto
 import com.colink.android.domain.model.DeviceIdentity
@@ -31,6 +32,10 @@ import com.colink.android.network.message.supportsLanKeyExchangeNonce
 import com.colink.android.network.message.supportsLanPairString
 import com.colink.android.network.message.supportsLanPairStringV2
 import com.colink.android.network.transfer.FileDataFrame
+import com.colink.android.network.tls.Sha256PinHostnameVerifier
+import com.colink.android.network.tls.createPinnedClientSslContext
+import com.colink.android.network.tls.hasCertificatePinFailure
+import com.colink.android.network.tls.parseSha256Fingerprint
 import com.colink.android.network.camera.CameraDataFrame
 import com.colink.android.util.CoLinkLog
 import java.io.File
@@ -38,18 +43,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
-import java.security.MessageDigest
-import java.security.cert.CertificateException
-import java.security.cert.X509Certificate
-import java.security.interfaces.ECPublicKey
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import javax.net.ssl.HostnameVerifier
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSession
-import javax.net.ssl.X509TrustManager
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -86,6 +83,7 @@ class LanWebSocketClient @Inject constructor(
     private val handshake: Handshake,
     private val lanTrustStore: LanTrustStore,
     private val pairingCoordinator: LanPairingCoordinator,
+    private val trafficMonitor: TrafficMonitor? = null,
 ) {
     private companion object {
         const val HANDSHAKE_TIMEOUT_MILLIS = 10_000L
@@ -156,6 +154,7 @@ class LanWebSocketClient @Inject constructor(
                 }
 
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    trafficMonitor?.recordWebSocket("connect", "lan", "ok")
                     val isCurrentAttempt = synchronized(peerConnectionLock) {
                         if (connectionAttempts[deviceId] != attemptId) {
                             false
@@ -197,10 +196,12 @@ class LanWebSocketClient @Inject constructor(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    trafficMonitor?.recordWebSocket("disconnect", "lan", code.toString())
                     cleanup(webSocket, reason.ifBlank { "LAN connection closed" }, listener)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    trafficMonitor?.recordWebSocket("error", "lan", response?.code?.toString() ?: "failed")
                     cleanup(webSocket, t.message ?: "LAN connection failed", listener)
                 }
 
@@ -899,6 +900,13 @@ class LanWebSocketClient @Inject constructor(
 
     fun peerBusinessVersion(deviceId: String): String? = peers[deviceId]?.businessVersion
 
+    fun dropConnection(deviceId: String): Boolean {
+        val active = peers[deviceId]?.webSocket ?: return false
+        active.cancel()
+        CoLinkLog.w("Developer", "fault fired kind=disconnect transport=lan")
+        return true
+    }
+
     fun disconnect(deviceId: String) {
         val (connectingWebSocket, connection) = synchronized(peerConnectionLock) {
             connectionAttempts.remove(deviceId)
@@ -958,16 +966,13 @@ class LanWebSocketClient @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             require(expectedFileSize >= 0) { "file size must not be negative" }
-            val expectedFingerprint = parseCertificateFingerprint(certFingerprint)
+            val expectedFingerprint = parseSha256Fingerprint(certFingerprint, requirePrefix = true)
+            val (sslContext, trustManager) = createPinnedClientSslContext(certFingerprint)
             val offset = destination.takeIf(File::exists)?.length() ?: 0L
             require(offset <= expectedFileSize) { "partial file is larger than expected" }
-            val trustManager = PinnedCertificateTrustManager(expectedFingerprint)
-            val sslContext = SSLContext.getInstance("TLS").apply {
-                init(null, arrayOf(trustManager), null)
-            }
             val client = okHttpClient.newBuilder()
                 .sslSocketFactory(sslContext.socketFactory, trustManager)
-                .hostnameVerifier(PinnedCertificateHostnameVerifier(expectedFingerprint))
+                .hostnameVerifier(Sha256PinHostnameVerifier(expectedFingerprint))
                 .connectionSpecs(listOf(FILE_V3_TLS_SPEC))
                 .build()
             val url = HttpUrl.Builder()
@@ -1078,14 +1083,11 @@ class LanWebSocketClient @Inject constructor(
         scope.launch {
             var opened = false
             try {
-                val expectedFingerprint = parseCertificateFingerprint(certFingerprint)
-                val trustManager = PinnedCertificateTrustManager(expectedFingerprint)
-                val sslContext = SSLContext.getInstance("TLS").apply {
-                    init(null, arrayOf(trustManager), null)
-                }
+                val expectedFingerprint = parseSha256Fingerprint(certFingerprint, requirePrefix = true)
+                val (sslContext, trustManager) = createPinnedClientSslContext(certFingerprint)
                 val client = okHttpClient.newBuilder()
                     .sslSocketFactory(sslContext.socketFactory, trustManager)
-                    .hostnameVerifier(PinnedCertificateHostnameVerifier(expectedFingerprint))
+                    .hostnameVerifier(Sha256PinHostnameVerifier(expectedFingerprint))
                     .connectionSpecs(listOf(FILE_V3_TLS_SPEC))
                     .build()
                 val url = HttpUrl.Builder()
@@ -1128,7 +1130,7 @@ class LanWebSocketClient @Inject constructor(
                 listener.onClosed("camera data plane closed")
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                val reason = if (error.hasCertificateFingerprintFailure()) {
+                val reason = if (error.hasCertificatePinFailure()) {
                     CAMERA_TLS_PIN_MISMATCH
                 } else {
                     error.message ?: "camera connection failed"
@@ -1306,15 +1308,6 @@ private val FILE_V3_TLS_SPEC = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
     )
     .build()
 
-private fun parseCertificateFingerprint(value: String): ByteArray {
-    val digest = value.removePrefix("sha256:")
-    require(value.startsWith("sha256:") && digest.length == 64) { "invalid certificate fingerprint" }
-    require(digest.all { it in '0'..'9' || it in 'a'..'f' }) { "invalid certificate fingerprint" }
-    return ByteArray(32) { index ->
-        digest.substring(index * 2, index * 2 + 2).toInt(16).toByte()
-    }
-}
-
 private fun validateFileV3Response(response: Response, offset: Long, fileSize: Long) {
     val expectedLength = fileSize - offset
     val expectedStatus = if (offset == 0L) 200 else 206
@@ -1326,47 +1319,6 @@ private fun validateFileV3Response(response: Response, offset: Long, fileSize: L
         require(response.header("Content-Range") == "bytes $offset-${fileSize - 1}/$fileSize") {
             "file transfer response has an invalid content range"
         }
-    }
-}
-
-private class PinnedCertificateTrustManager(
-    private val expectedFingerprint: ByteArray,
-) : X509TrustManager {
-    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-
-    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
-        throw CertificateException("client certificates are not accepted")
-    }
-
-    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-        val certificate = chain.firstOrNull() ?: throw CertificateException("server certificate is missing")
-        requireP256(certificate)
-        val actualFingerprint = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
-        if (!MessageDigest.isEqual(actualFingerprint, expectedFingerprint)) {
-            throw CertificateException("server certificate fingerprint does not match")
-        }
-    }
-}
-
-private class PinnedCertificateHostnameVerifier(
-    private val expectedFingerprint: ByteArray,
-) : HostnameVerifier {
-    override fun verify(hostname: String, session: SSLSession): Boolean =
-        runCatching {
-            val certificate = session.peerCertificates.firstOrNull() as? X509Certificate ?: return false
-            requireP256(certificate)
-            MessageDigest.isEqual(
-                MessageDigest.getInstance("SHA-256").digest(certificate.encoded),
-                expectedFingerprint,
-            )
-        }.getOrDefault(false)
-}
-
-private fun requireP256(certificate: X509Certificate) {
-    val publicKey = certificate.publicKey as? ECPublicKey
-        ?: throw CertificateException("server certificate must use ECDSA P-256")
-    if (publicKey.params.curve.field.fieldSize != 256) {
-        throw CertificateException("server certificate must use ECDSA P-256")
     }
 }
 
@@ -1383,15 +1335,6 @@ private fun InputStream.readExactlyOrNull(size: Int): ByteArray? {
         offset += read
     }
     return output
-}
-
-private fun Throwable.hasCertificateFingerprintFailure(): Boolean {
-    var current: Throwable? = this
-    while (current != null) {
-        if (current.message?.contains("fingerprint", ignoreCase = true) == true) return true
-        current = current.cause
-    }
-    return false
 }
 
 private class ClientPeerState(

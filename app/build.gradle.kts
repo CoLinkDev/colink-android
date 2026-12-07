@@ -18,6 +18,7 @@ import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskAction
+import org.gradle.api.tasks.testing.Test
 
 abstract class DownloadCastBoardTask : DefaultTask() {
     @get:Input
@@ -190,6 +191,7 @@ android {
         buildConfigField("String", "SERVER_BASE_URL", "\"$serverBaseUrl\"")
         buildConfigField("String", "CASTBOARD_DEV_URL", "\"$castBoardDevUrl\"")
         buildConfigField("String", "CASTBOARD_VERSION", "\"$castBoardReleaseVersion\"")
+        buildConfigField("boolean", "DEV_BUILD", "false")
         manifestPlaceholders["appName"] = "CoLink"
     }
 
@@ -210,6 +212,17 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             manifestPlaceholders["appName"] = "CoLink Debug"
+            buildConfigField("boolean", "DEV_BUILD", "true")
+        }
+        // Same identity and development behavior as debug, but non-debuggable so ART and
+        // Compose run at release speed. Use it for performance testing.
+        create("profile") {
+            initWith(getByName("debug"))
+            isDebuggable = false
+            isJniDebuggable = false
+            isProfileable = true
+            isMinifyEnabled = false
+            matchingFallbacks += listOf("debug")
         }
         release {
             isMinifyEnabled = false
@@ -267,6 +280,11 @@ val syncDebugCastBoardAssets by tasks.registering(Sync::class) {
 
 android.sourceSets.getByName("release").assets.srcDir(syncReleaseCastBoardAssets)
 android.sourceSets.getByName("debug").assets.srcDir(syncDebugCastBoardAssets)
+android.sourceSets.getByName("profile") {
+    manifest.srcFile("src/debug/AndroidManifest.xml")
+    res.srcDir("src/debug/res")
+    assets.srcDir(syncDebugCastBoardAssets)
+}
 
 tasks.matching { task ->
     task.name == "mergeReleaseAssets" ||
@@ -278,10 +296,46 @@ tasks.matching { task ->
 
 tasks.matching { task ->
     task.name == "mergeDebugAssets" ||
+        task.name == "mergeProfileAssets" ||
         task.name == "lintAnalyzeDebug" ||
         task.name == "generateDebugLintReportModel"
 }.configureEach {
     dependsOn(syncDebugCastBoardAssets)
+}
+
+// Explicitly forward opt-in interop settings into Gradle's forked test JVM.
+val tunnelInteropEnvironment = listOf(
+    "COLINK_TUNNEL_INTEROP_FIXTURE",
+    "COLINK_TUNNEL_INTEROP_DEVICE",
+    "COLINK_TUNNEL_INTEROP_EXPECT",
+).associateWith { providers.environmentVariable(it).getOrElse("") }
+val fileV4InteropEnvironment = listOf(
+    "COLINK_FILE_V4_INTEROP_ROLE",
+    "COLINK_FILE_V4_INTEROP_DEVICE",
+    "COLINK_FILE_V4_INTEROP_PEER",
+    "COLINK_FILE_V4_INTEROP_BUS",
+    "COLINK_FILE_V4_INTEROP_WORK",
+    "COLINK_FILE_V4_INTEROP_SCENARIO",
+    "COLINK_FILE_V4_INTEROP_FAULTS",
+    "COLINK_FILE_V4_INTEROP_TUNNEL_FIXTURE",
+    "COLINK_FILE_V4_INTEROP_SELF_TEST",
+    "COLINK_FILE_V4_INTEROP_SELF_FAULTS",
+).associateWith { providers.environmentVariable(it).getOrElse("") }
+val tunnelInteropEnabled = tunnelInteropEnvironment
+    .filterKeys { it != "COLINK_TUNNEL_INTEROP_EXPECT" }
+    .values
+    .all { it.isNotBlank() }
+
+tasks.withType<Test>().configureEach {
+    environment(tunnelInteropEnvironment + fileV4InteropEnvironment)
+    inputs.property("tunnelInteropEnvironment", tunnelInteropEnvironment)
+    inputs.property("fileV4InteropEnvironment", fileV4InteropEnvironment)
+    if (tunnelInteropEnabled || fileV4InteropEnvironment["COLINK_FILE_V4_INTEROP_ROLE"].orEmpty().isNotBlank()) {
+        // The real node issues single-use tickets: never reuse a previous test result.
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("tunnel interop consumes single-use tickets") { true }
+        testLogging.showStandardStreams = true
+    }
 }
 
 dependencies {
@@ -289,6 +343,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.documentfile)
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)
@@ -308,6 +363,7 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.commons.compress)
     implementation(libs.hilt.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.ktor.server.netty)
@@ -329,6 +385,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockk)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation("org.xerial:sqlite-jdbc:3.47.1.0")
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
 }

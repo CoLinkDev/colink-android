@@ -120,14 +120,14 @@ class LocalFilesystem @Inject constructor(
         )
     }
 
-    fun download(request: FsDownloadPayload): File {
+    fun download(request: FsDownloadPayload, allowDirectory: Boolean = false): File {
         val file = absoluteFile(request.path)
         val attributes = attributes(file)
-        if (!attributes.isRegularFile) {
-            throw LocalFilesystemException("not_file", "Path is not a regular file")
+        if (!attributes.isRegularFile && !(allowDirectory && attributes.isDirectory)) {
+            throw LocalFilesystemException("not_file", "Path is not a transferable file or directory")
         }
         if (!file.canRead()) {
-            throw LocalFilesystemException("permission_denied", "File cannot be read")
+            throw LocalFilesystemException("permission_denied", "Path cannot be read")
         }
         return file
     }
@@ -142,6 +142,9 @@ class LocalFilesystem @Inject constructor(
         requireAbsentUploadTarget(target)
         return AuthorizedUploadDestination(parent, target, resolvedParent)
     }
+
+    fun revalidateUploadDestination(destination: AuthorizedUploadDestination): File =
+        revalidateUploadParent(destination).toFile()
 
     fun createUploadTemp(destination: AuthorizedUploadDestination, expectedBytes: Long): File {
         val parent = revalidateUploadParent(destination)

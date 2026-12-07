@@ -12,6 +12,8 @@
 | **Application ID (Package Name)** | `com.colink.android` | `com.colink.android.debug` |
 | **Application Name (App Label)** | `CoLink` | `CoLink Debug` |
 
+The `profile` variant shares the debug identity (package, name, signing, debug resources) and `BuildConfig.DEV_BUILD = true`, but is non-debuggable and profileable so it runs at release speed. Use it for performance testing. Guard development-only behavior with `BuildConfig.DEV_BUILD`, not `BuildConfig.DEBUG`.
+
 Unless specified otherwise by the user, build and run actions use the debug variant.
 
 ## Dialog Design & Visual Standards

@@ -10,6 +10,9 @@ import com.colink.android.domain.model.UpdateDownloadState
 import com.colink.android.domain.repository.AuthRepository
 import com.colink.android.domain.repository.UpdateRepository
 import com.colink.android.data.local.datastore.SettingsDataStore
+import com.colink.android.developer.DeveloperActiveItem
+import com.colink.android.developer.DeveloperFaultManager
+import com.colink.android.developer.DeveloperModeManager
 import com.colink.android.network.ConnectionManager
 import com.colink.android.network.lan.LanPairingCoordinator
 import com.colink.android.util.CoLinkLog
@@ -17,6 +20,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -34,6 +38,8 @@ class MainViewModel @Inject constructor(
     private val connectionManager: ConnectionManager,
     private val pairingCoordinator: LanPairingCoordinator,
     private val updateRepository: UpdateRepository,
+    private val developerModeManager: DeveloperModeManager,
+    private val developerFaultManager: DeveloperFaultManager,
 ) : ViewModel() {
     private val _bootstrapping = MutableStateFlow(true)
     val bootstrapping: StateFlow<Boolean> = _bootstrapping.asStateFlow()
@@ -77,6 +83,32 @@ class MainViewModel @Inject constructor(
     val pairingRequest: StateFlow<LanPairingRequest?> =
         pairingCoordinator.pendingRequest
 
+    val trafficRecording: StateFlow<Boolean> =
+        settingsDataStore.trafficRecordingEnabled
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val developerActiveItems: StateFlow<List<DeveloperActiveItem>> = combine(
+        developerModeManager.activeItems,
+        developerFaultManager.state,
+    ) { routes, faults ->
+        buildList {
+            addAll(routes)
+            fun item(transport: String, kind: String, value: String) {
+                add(DeveloperActiveItem("$transport:$kind", value = value, fault = true))
+            }
+            listOf("lan" to faults.lanDataCut, "tunnel" to faults.tunnelDataCut).forEach { (transport, cut) ->
+                if (cut.armed) item(transport, "cut", "cut:${cut.trigger.name}:${cut.threshold}:${cut.repeat.name}")
+            }
+            if (faults.lanSend.remaining > 0) item("lan", "send", "send:${faults.lanSend.remaining}")
+            if (faults.cloudSend.remaining > 0) item("cloud", "send", "send:${faults.cloudSend.remaining}")
+            if (faults.tunnelRest.remaining > 0) item("tunnel", "rest", "rest:${faults.tunnelRest.operation.name}:${faults.tunnelRest.error.name}:${faults.tunnelRest.remaining}")
+            if (faults.tunnelNode.remaining > 0) item("tunnel", "node", "node:${faults.tunnelNode.mode.name}:${faults.tunnelNode.closeCode}:${faults.tunnelNode.remaining}")
+            if (faults.serverApi.remaining > 0) item("server", "rest", "server:${faults.serverApi.error.name}:${faults.serverApi.remaining}")
+            if (faults.lanBandwidthKbps > 0) item("lan", "bandwidth", "bandwidth:${faults.lanBandwidthKbps}")
+            if (faults.tunnelBandwidthKbps > 0) item("tunnel", "bandwidth", "bandwidth:${faults.tunnelBandwidthKbps}")
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     init {
         viewModelScope.launch {
             settingsDataStore.onboardingCompleted.collect { completed ->
@@ -88,10 +120,15 @@ class MainViewModel @Inject constructor(
             _onboardingCompleted.value = settingsDataStore.onboardingCompleted.first()
             _bootstrapping.value = false
             launch { authRepository.refreshProfile() }
-            if (!BuildConfig.DEBUG) {
+            if (!BuildConfig.DEV_BUILD) {
                 checkForUpdates()
             }
         }
+    }
+
+    fun resetDeveloperBehavior() {
+        developerModeManager.resetAll()
+        developerFaultManager.resetAll()
     }
 
     fun logout() {

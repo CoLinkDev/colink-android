@@ -15,6 +15,13 @@ class FileChecksumTest {
     }
 
     @Test
+    fun rejectsMalformedDigestChecksum() {
+        assertThrows(IllegalArgumentException::class.java) {
+            FileChecksumVerifier.from("sha256:ABC")
+        }
+    }
+
+    @Test
     fun rejectsMalformedNoneChecksum() {
         assertThrows(IllegalArgumentException::class.java) {
             FileChecksumVerifier.from("none:abc")

@@ -14,6 +14,23 @@ interface FileTransferRepository {
         updatedAt: Long,
     ): Boolean
 
+    suspend fun updateActiveState(
+        sessionId: String,
+        status: String,
+        route: String?,
+        updatedAt: Long,
+    ): Boolean
+
+    suspend fun updateState(
+        sessionId: String,
+        status: String,
+        route: String?,
+        error: String?,
+        localUri: String?,
+        transferredBytes: Long?,
+        updatedAt: Long,
+    ): Boolean
+
     suspend fun get(sessionId: String): FileTransfer?
 
     suspend fun clearFinished()

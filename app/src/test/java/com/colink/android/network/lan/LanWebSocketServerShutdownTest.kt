@@ -5,6 +5,11 @@ import com.colink.android.crypto.Handshake
 import com.colink.android.data.local.datastore.SettingsDataStore
 import com.colink.android.domain.model.DeviceIdentity
 import com.colink.android.network.camera.CameraDataFrame
+import com.colink.android.network.filev4.BuiltFileV4Source
+import com.colink.android.network.filev4.FileV4DataRegistry
+import com.colink.android.network.filev4.FileV4Manifest
+import com.colink.android.network.filev4.FileV4ManifestEntry
+import com.colink.android.network.filev4.FileV4SourceEntry
 import com.colink.android.network.message.BusinessEnvelope
 import com.colink.android.network.message.SwimEnvelope
 import com.colink.android.network.message.SwimGossip
@@ -17,6 +22,9 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import java.io.DataInputStream
+import java.io.InputStream
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.cert.X509Certificate
 import java.util.concurrent.CompletableFuture
@@ -41,6 +49,46 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Test
 
 class LanWebSocketServerShutdownTest {
+    @Test
+    fun `file v4 loopback survives LAN stop and certificate survives restart`() {
+        mockkObject(CoLinkLog)
+        every { CoLinkLog.i(any(), any()) } returns Unit
+        every { CoLinkLog.w(any(), any(), any()) } returns Unit
+        val server = createServer()
+        try {
+            val loopbackPort = checkNotNull(server.startFileV4Endpoint())
+            val fingerprint = checkNotNull(server.currentTlsFingerprint())
+            assertNull(server.currentPort())
+            checkNotNull(server.start(NoOpLanListener))
+            assertEquals(fingerprint, server.currentTlsFingerprint())
+            server.stop()
+            assertNull(server.currentPort())
+            assertEquals(loopbackPort, server.startFileV4Endpoint())
+            assertEquals(fingerprint, server.currentTlsFingerprint())
+            val connection = URL("https://127.0.0.1:$loopbackPort/transfer/v4/missing/manifest")
+                .openConnection() as HttpsURLConnection
+            try {
+                connection.sslSocketFactory = trustAllSslContext().socketFactory
+                connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
+                connection.connectTimeout = 3_000
+                connection.readTimeout = 3_000
+                assertEquals(404, connection.responseCode)
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(connection.serverCertificates.first().encoded)
+                    .joinToString("") { "%02x".format(it) }
+                assertEquals(fingerprint, "sha256:$digest")
+            } finally {
+                connection.disconnect()
+            }
+            checkNotNull(server.start(NoOpLanListener))
+            assertEquals(fingerprint, server.currentTlsFingerprint())
+        } finally {
+            server.stopFileV4Endpoint()
+            if (server.isRunning()) server.stop()
+            unmockkObject(CoLinkLog)
+        }
+    }
+
     @Test
     fun `camera v2 sends headers and survives the request read timeout`() {
         mockkObject(CoLinkLog)
@@ -95,6 +143,83 @@ class LanWebSocketServerShutdownTest {
             connection?.disconnect()
             if (server.isRunning()) server.stop()
             unmockkObject(CoLinkLog)
+        }
+    }
+
+    @Test
+    fun `file v4 data response survives request and write timeouts`() {
+        mockkObject(CoLinkLog)
+        every { CoLinkLog.d(any(), any()) } returns Unit
+        every { CoLinkLog.i(any(), any()) } returns Unit
+        every { CoLinkLog.w(any(), any(), any()) } returns Unit
+        val registry = FileV4DataRegistry()
+        val server = createServer(registry).apply { requestReadTimeoutSeconds = 1 }
+        val bytes = ByteArray(20) { it.toByte() }
+        val manifestEntry = FileV4ManifestEntry("slow.bin", "file", bytes.size.toLong(), 1, "none:none")
+        val source = BuiltFileV4Source(
+            FileV4Manifest(listOf(manifestEntry)),
+            listOf(
+                object : FileV4SourceEntry {
+                    override val manifestEntry: FileV4ManifestEntry = manifestEntry
+                    override fun stillMatches(): Boolean = true
+                    override fun open(): InputStream = object : InputStream() {
+                        private var offset = 0
+                        override fun read(): Int = if (offset < bytes.size) bytes[offset++].toInt() and 0xff else -1
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            if (this.offset >= bytes.size) return -1
+                            Thread.sleep(150)
+                            buffer[offset] = bytes[this.offset++]
+                            return 1
+                        }
+                    }
+                },
+            ),
+            0,
+        )
+        registry.register("slow-session", "slow-token", source) {}
+        var connection: HttpsURLConnection? = null
+
+        try {
+            val port = checkNotNull(server.start(NoOpLanListener))
+            connection = (URL("https://127.0.0.1:$port/transfer/v4/slow-session/files/0").openConnection()
+                as HttpsURLConnection).apply {
+                sslSocketFactory = trustAllSslContext().socketFactory
+                hostnameVerifier = HostnameVerifier { _, _ -> true }
+                connectTimeout = 3_000
+                readTimeout = 5_000
+                setRequestProperty("Authorization", "Bearer slow-token")
+            }
+            assertArrayEquals(bytes, checkNotNull(connection).inputStream.readBytes())
+        } finally {
+            connection?.disconnect()
+            if (server.isRunning()) server.stop()
+            unmockkObject(CoLinkLog)
+        }
+    }
+
+    @Test
+    fun `ordinary idle keepalive connection still closes at request read timeout`() {
+        val server = createServer().apply { requestReadTimeoutSeconds = 1 }
+        try {
+            val port = checkNotNull(server.start(NoOpLanListener))
+            val socket = Socket("127.0.0.1", port)
+            socket.soTimeout = 4_000
+            socket.getOutputStream().apply {
+                write("GET /missing HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n".encodeToByteArray())
+                flush()
+            }
+            Thread.sleep(1_500)
+            val outcome = runCatching {
+                val input = socket.getInputStream()
+                while (input.read() >= 0) Unit
+            }
+            socket.close()
+            assertTrue(
+                "ordinary idle keepalive connection survived the request read timeout: ${outcome.exceptionOrNull()}",
+                outcome.isSuccess || outcome.exceptionOrNull() !is SocketTimeoutException,
+            )
+        } finally {
+            if (server.isRunning()) server.stop()
         }
     }
 
@@ -156,7 +281,9 @@ class LanWebSocketServerShutdownTest {
         }
     }
 
-    private fun createServer(): LanWebSocketServer {
+    private fun createServer(
+        fileV4DataRegistry: FileV4DataRegistry = FileV4DataRegistry(),
+    ): LanWebSocketServer {
         val settingsDataStore = mockk<SettingsDataStore>()
         coEvery { settingsDataStore.currentDeviceIdentity() } returns DeviceIdentity(
             userId = null,
@@ -176,7 +303,17 @@ class LanWebSocketServerShutdownTest {
             lanTrustStore = mockk<LanTrustStore>(relaxed = true),
             pairingCoordinator = mockk<LanPairingCoordinator>(relaxed = true),
             pairStringStore = mockk<PairStringStore>(relaxed = true),
+            fileV4DataRegistry = fileV4DataRegistry,
         )
+    }
+
+    private fun trustAllSslContext(): SSLContext {
+        val trustManager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }
     }
 
     private object NoOpLanListener : LanWebSocketServer.Listener {

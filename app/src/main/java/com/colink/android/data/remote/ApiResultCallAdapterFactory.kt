@@ -20,6 +20,9 @@ class ApiResultCallAdapterFactory(
         annotations: Array<Annotation>,
         retrofit: Retrofit,
     ): CallAdapter<*, *>? {
+        if (annotations.any { it is RawApiResponse }) {
+            return null
+        }
         if (getRawType(returnType) != Call::class.java) {
             return null
         }

@@ -13,6 +13,7 @@ import com.colink.android.data.local.db.dao.NoteDao
 import com.colink.android.data.local.db.dao.NoteSyncKvDao
 import com.colink.android.data.local.db.dao.NoteTagDao
 import com.colink.android.data.local.db.dao.TrustedPeerKeyDao
+import com.colink.android.data.local.db.dao.TrafficEventDao
 import com.colink.android.data.local.db.entity.DeviceEntity
 import com.colink.android.data.local.db.entity.DiagnosticLogEntity
 import com.colink.android.data.local.db.entity.FileTransferEntity
@@ -22,6 +23,7 @@ import com.colink.android.data.local.db.entity.NoteEntity
 import com.colink.android.data.local.db.entity.NoteSyncKvEntity
 import com.colink.android.data.local.db.entity.NoteTagEntity
 import com.colink.android.data.local.db.entity.TrustedPeerKeyEntity
+import com.colink.android.data.local.db.entity.TrafficEventEntity
 
 @Database(
     entities = [
@@ -34,8 +36,9 @@ import com.colink.android.data.local.db.entity.TrustedPeerKeyEntity
         NoteTagEntity::class,
         NoteAttachmentEntity::class,
         NoteSyncKvEntity::class,
+        TrafficEventEntity::class,
     ],
-    version = 16,
+    version = 20,
     exportSchema = false,
 )
 abstract class CoLinkDatabase : RoomDatabase() {
@@ -57,7 +60,76 @@ abstract class CoLinkDatabase : RoomDatabase() {
 
     abstract fun noteSyncKvDao(): NoteSyncKvDao
 
+    abstract fun trafficEventDao(): TrafficEventDao
+
     companion object {
+        val MIGRATION_19_20: Migration = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE file_transfers ADD COLUMN topLevelNames TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
+        val MIGRATION_18_19: Migration = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Old rows did not retain summary counts; preserve them as single-file records.
+                db.execSQL("ALTER TABLE file_transfers ADD COLUMN fileCount INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE file_transfers ADD COLUMN dirCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE file_transfers ADD COLUMN topLevelCount INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        val MIGRATION_17_18: Migration = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Legacy envelope/WS rows do not encode their transport in category.
+                // Preserve data and tunnel; unknown routes must not be guessed as cloud.
+                db.execSQL("""
+                    UPDATE traffic_events SET category = CASE
+                        WHEN category IN ('message', 'ws') THEN CASE
+                            WHEN route = 'lan' THEN 'lan'
+                            WHEN route IN ('cloud', 'relay') OR (category = 'ws' AND route = 'server') THEN 'cloud'
+                            WHEN route = 'tunnel' THEN 'tunnel'
+                            ELSE 'other' END
+                        WHEN category = 'rest' THEN 'server'
+                        ELSE category END
+                """.trimIndent())
+                db.execSQL("ALTER TABLE traffic_events ADD COLUMN isError INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("""
+                    UPDATE traffic_events SET isError = CASE
+                        WHEN status = 'ok' OR (status GLOB '[2][0-9][0-9]') THEN 0
+                        ELSE 1 END
+                """.trimIndent())
+            }
+        }
+
+        val MIGRATION_16_17: Migration =
+            object : Migration(16, 17) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS traffic_events (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            createdAt INTEGER NOT NULL,
+                            direction TEXT NOT NULL,
+                            category TEXT NOT NULL,
+                            peerDeviceId TEXT,
+                            peerName TEXT,
+                            route TEXT,
+                            kind TEXT NOT NULL,
+                            sizeBytes INTEGER NOT NULL,
+                            status TEXT NOT NULL,
+                            durationMs INTEGER NOT NULL,
+                            attempt INTEGER,
+                            correlationId TEXT,
+                            sessionId TEXT,
+                            detail TEXT NOT NULL,
+                            body TEXT
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL("CREATE INDEX IF NOT EXISTS index_traffic_events_createdAt ON traffic_events (createdAt)")
+                }
+            }
+
         val MIGRATION_15_16: Migration =
             object : Migration(15, 16) {
                 override fun migrate(db: SupportSQLiteDatabase) {

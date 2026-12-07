@@ -99,6 +99,17 @@ class SettingsDataStore @Inject constructor(
             preferences[ONBOARDING_COMPLETED] ?: false
         }
 
+    val developerModeEnabled: Flow<Boolean> =
+        dataStore.data.map { preferences ->
+            preferences[DEVELOPER_MODE_ENABLED] ?: BuildConfig.DEBUG
+        }
+
+    val trafficRecordingEnabled: Flow<Boolean> =
+        dataStore.data.map { preferences ->
+            preferences[TRAFFIC_RECORDING_ENABLED]
+                ?: (preferences[DEVELOPER_MODE_ENABLED] ?: BuildConfig.DEBUG)
+        }
+
     suspend fun currentSettings(): AppSettings = settings.first()
 
     suspend fun currentSession(): Session? = session.first()
@@ -125,6 +136,23 @@ class SettingsDataStore @Inject constructor(
         dataStore.edit { preferences ->
             preferences[ONBOARDING_COMPLETED] = true
         }
+    }
+
+    suspend fun setDeveloperModeEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[DEVELOPER_MODE_ENABLED] = enabled
+            if (!enabled) preferences[TRAFFIC_RECORDING_ENABLED] = false
+        }
+    }
+
+    suspend fun disableDeveloperBehavior() {
+        dataStore.edit { preferences ->
+            preferences[TRAFFIC_RECORDING_ENABLED] = false
+        }
+    }
+
+    suspend fun setTrafficRecordingEnabled(enabled: Boolean) {
+        dataStore.edit { it[TRAFFIC_RECORDING_ENABLED] = enabled }
     }
 
     suspend fun rememberWakeOnLanMac(mac: String) {
@@ -209,6 +237,8 @@ class SettingsDataStore @Inject constructor(
         private val SESSION_EMAIL = stringPreferencesKey("session_email")
         private val LANGUAGE = stringPreferencesKey("language")
         private val AUTO_ACCEPT_FILE_OFFERS = booleanPreferencesKey("auto_accept_file_offers")
+        private val DEVELOPER_MODE_ENABLED = booleanPreferencesKey("developer_mode_enabled")
+        private val TRAFFIC_RECORDING_ENABLED = booleanPreferencesKey("traffic_recording_enabled")
         private val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val RECENT_WAKE_ON_LAN_MACS = stringPreferencesKey("recent_wake_on_lan_macs")
         private const val RECENT_WAKE_ON_LAN_MACS_SEPARATOR = ","

@@ -598,7 +598,7 @@ class CameraStreamHost(
                     val bytes = ByteArray(info.size).also(buffer::get)
                     if (codecConfig) {
                         session.parameterSets = normalizeAnnexB(bytes)
-                        if (BuildConfig.DEBUG) {
+                        if (BuildConfig.DEV_BUILD) {
                             CoLinkLog.d(
                                 "CameraHost",
                                 "session=${CoLinkLog.shortId(session.sessionId)} codec-config bytes=${bytes.size} " +
@@ -629,7 +629,7 @@ class CameraStreamHost(
                     }
                     if (keyframe) session.keyframeProduced()
                     session.waitingForKeyframe = false
-                    if (keyframe && BuildConfig.DEBUG) {
+                    if (keyframe && BuildConfig.DEV_BUILD) {
                         CoLinkLog.d(
                             "CameraHost",
                             "session=${CoLinkLog.shortId(session.sessionId)} keyframe bytes=${payload.size} " +
@@ -869,7 +869,7 @@ class CameraStreamHost(
         }
 
         fun debugSummary(): String? {
-            if (!BuildConfig.DEBUG) return null
+            if (!BuildConfig.DEV_BUILD) return null
             val now = System.currentTimeMillis()
             val elapsed = now - reportStartedAt
             if (elapsed < CAMERA_DEBUG_REPORT_MILLIS) return null

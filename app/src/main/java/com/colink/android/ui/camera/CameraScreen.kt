@@ -823,7 +823,7 @@ class CameraViewModel @Inject constructor(
             height = event.height,
             fps = event.fps,
         )
-        if (BuildConfig.DEBUG) {
+        if (BuildConfig.DEV_BUILD) {
             CoLinkLog.i(
                 "CameraViewer",
                 "session=${CoLinkLog.shortId(event.sessionId)} opened transport=${event.transport} " +
@@ -862,7 +862,7 @@ class CameraViewModel @Inject constructor(
         if (expected != null && event.sequence != expected) {
             debugSequenceGaps += 1
             if (event.sequence > expected) debugMissingFrames += event.sequence - expected
-            if (BuildConfig.DEBUG) {
+            if (BuildConfig.DEV_BUILD) {
                 CoLinkLog.w(
                     "CameraViewer",
                     "session=${CoLinkLog.shortId(event.sessionId)} sequence gap expected=$expected " +
@@ -882,7 +882,7 @@ class CameraViewModel @Inject constructor(
         if (event.keyframe) {
             debugKeyframes += 1
             debugLastNalTypes = if (event.codec == "h264") annexBNalTypeNames(event.data) else event.codec
-            if (BuildConfig.DEBUG) {
+            if (BuildConfig.DEV_BUILD) {
                 CoLinkLog.d(
                     "CameraViewer",
                     "session=${CoLinkLog.shortId(event.sessionId)} keyframe sequence=${event.sequence} " +
@@ -917,7 +917,7 @@ class CameraViewModel @Inject constructor(
             waitingForKeyframe = if (current.codec == "h264") current.waitingForKeyframe else false,
         )
         _debugState.value = next
-        if (BuildConfig.DEBUG && now - debugLastLogAt >= 2_000) {
+        if (BuildConfig.DEV_BUILD && now - debugLastLogAt >= 2_000) {
             CoLinkLog.d(
                 "CameraViewer",
                 "session=${CoLinkLog.shortId(next.sessionId)} transport=${next.transport} codec=${next.codec} " +

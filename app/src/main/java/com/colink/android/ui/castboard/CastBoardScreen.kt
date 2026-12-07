@@ -289,7 +289,7 @@ fun CastBoardFullScreen(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { webViewContext ->
-                if (BuildConfig.DEBUG) {
+                if (BuildConfig.DEV_BUILD) {
                     WebView.setWebContentsDebuggingEnabled(true)
                 }
                 WebView(webViewContext).apply {
@@ -432,14 +432,14 @@ private fun castBoardUrl(context: Context, peerBusinessVersion: String?): String
     } else {
         rawLang
     }
-    var baseUrl = if (BuildConfig.DEBUG && devUrl.isNotEmpty()) {
+    var baseUrl = if (BuildConfig.DEV_BUILD && devUrl.isNotEmpty()) {
         devUrl
-    } else if (BuildConfig.DEBUG) {
+    } else if (BuildConfig.DEV_BUILD) {
         "https://appassets.androidplatform.net/assets/castboard/index.html?debug=1"
     } else {
         "https://appassets.androidplatform.net/assets/castboard/index.html"
     }
-    if (BuildConfig.DEBUG && !baseUrl.contains("debug=")) {
+    if (BuildConfig.DEV_BUILD && !baseUrl.contains("debug=")) {
         baseUrl = if (baseUrl.contains("?")) {
             "$baseUrl&debug=1"
         } else {
@@ -456,7 +456,7 @@ private fun castBoardUrl(context: Context, peerBusinessVersion: String?): String
 
 private fun castBoardAllowedOrigins(): Set<String> {
     val devUrl = BuildConfig.CASTBOARD_DEV_URL.trim()
-    if (BuildConfig.DEBUG && devUrl.isNotEmpty()) {
+    if (BuildConfig.DEV_BUILD && devUrl.isNotEmpty()) {
         val uri = Uri.parse(devUrl)
         val scheme = requireNotNull(uri.scheme) { "CASTBOARD_DEV_URL requires a URL scheme" }
         val authority = requireNotNull(uri.authority) { "CASTBOARD_DEV_URL requires a host" }

@@ -32,8 +32,11 @@ class FileChecksumVerifier private constructor(
     companion object {
         fun from(checksum: String): FileChecksumVerifier {
             val (algorithm, digest) = checksum.splitChecksum()
-            if (algorithm == "none") {
-                require(digest == "none") { "none checksum must use none:none" }
+            when (algorithm) {
+                "none" -> require(digest == "none") { "none checksum must use none:none" }
+                "sha256", "blake3" -> require(digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' }) {
+                    "checksum digest must be 64 lowercase hexadecimal characters"
+                }
             }
             return FileChecksumVerifier(digest, FileChecksumHasher.create(algorithm))
         }
@@ -62,6 +65,9 @@ fun File.matchesFileChecksum(expectedChecksum: String): Boolean {
     val (algorithm, _) = expectedChecksum.splitChecksum()
     return fileChecksum(algorithm).equals(expectedChecksum, ignoreCase = true)
 }
+
+fun isValidFileChecksum(checksum: String): Boolean =
+    runCatching { FileChecksumVerifier.from(checksum) }.isSuccess
 
 private fun buildFileChecksum(input: InputStream, algorithm: String): String {
     val hasher = FileChecksumHasher.create(algorithm)

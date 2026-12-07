@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
@@ -129,8 +130,18 @@ fun RemoteFilesystemScreen(
         mutableStateOf(state.contentAnimationId != 0L)
     }
     val shouldAnimateListItems = animateListItems && !listState.isScrollInProgress
+    var pendingUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var pendingUploadFolder by remember { mutableStateOf<android.net.Uri?>(null) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        viewModel.upload(context.contentResolver, uris)
+        pendingUploadUris = uris
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            pendingUploadFolder = uri
+        }
     }
 
     var showPathActionDialog by remember { mutableStateOf(false) }
@@ -203,6 +214,15 @@ fun RemoteFilesystemScreen(
                         Icon(
                             imageVector = Icons.Default.Upload,
                             contentDescription = stringResource(R.string.send_file_desc),
+                        )
+                    }
+                    IconButton(
+                        enabled = currentPath != null && !state.loading && !state.loadingMore && !state.unsupported,
+                        onClick = { folderPicker.launch(null) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CreateNewFolder,
+                            contentDescription = stringResource(R.string.send_folder_desc),
                         )
                     }
                     IconButton(
@@ -393,6 +413,58 @@ fun RemoteFilesystemScreen(
                 CircularProgressIndicator()
             }
         }
+    }
+
+    pendingUploadUris.takeIf { it.isNotEmpty() }?.let { uris ->
+        AlertDialog(
+            onDismissRequest = { pendingUploadUris = emptyList() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Upload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text(stringResource(R.string.file_v4_confirm_title)) },
+            text = { Text(stringResource(R.string.file_v4_confirm_files, uris.size, state.deviceName)) },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.upload(context.contentResolver, uris)
+                    pendingUploadUris = emptyList()
+                }) { Text(stringResource(R.string.send_btn)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUploadUris = emptyList() }) {
+                    Text(stringResource(R.string.cancel_btn))
+                }
+            },
+        )
+    }
+
+    pendingUploadFolder?.let { treeUri ->
+        AlertDialog(
+            onDismissRequest = { pendingUploadFolder = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.CreateNewFolder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text(stringResource(R.string.file_v4_confirm_title)) },
+            text = { Text(stringResource(R.string.file_v4_confirm_folder, state.deviceName)) },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.uploadDirectory(treeUri)
+                    pendingUploadFolder = null
+                }) { Text(stringResource(R.string.send_btn)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUploadFolder = null }) {
+                    Text(stringResource(R.string.cancel_btn))
+                }
+            },
+        )
     }
 
     if (showPathActionDialog) {
@@ -730,7 +802,7 @@ private fun FileEntryRow(
     onCancelUpload: (String) -> Unit,
     onOpenDownload: () -> Unit,
 ) {
-    val isDirectory = entry.kind == "directory"
+    val isDirectory = entry.kind in setOf("directory", "dir")
     val isFile = entry.kind == "file"
     val transfer = download?.transfer
     val completed = transfer?.status == "completed" && !transfer.localUri.isNullOrBlank()
@@ -821,7 +893,7 @@ private fun FileEntryRow(
                 )
             }
         }
-        if (isFile) {
+        if (isFile || isDirectory) {
             when {
                 upload != null && uploading -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -845,7 +917,7 @@ private fun FileEntryRow(
                     }
                 }
                 upload != null -> Unit
-                completed -> IconButton(onClick = onOpenDownload) {
+                completed && isFile -> IconButton(onClick = onOpenDownload) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = stringResource(R.string.remote_files_open_download),

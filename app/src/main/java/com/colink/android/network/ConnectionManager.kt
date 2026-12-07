@@ -37,6 +37,14 @@ import com.colink.android.network.lan.TransferConnection
 import com.colink.android.network.filesystem.LocalFilesystem
 import com.colink.android.network.filesystem.LocalFilesystemException
 import com.colink.android.network.filesystem.AuthorizedUploadDestination
+import com.colink.android.network.filev4.FileV4Selection
+import com.colink.android.network.filev4.FileV4Coordinator
+import com.colink.android.network.filev4.FileV4IncomingOfferPolicy
+import com.colink.android.network.filev4.FileV4Summary
+import com.colink.android.network.filev4.FILE_V4_MIN_BUSINESS_MINOR
+import com.colink.android.network.filev4.isFileV4Control
+import com.colink.android.network.filev4.isFileV4AuthorizationBound
+import com.colink.android.network.filev4.matchesFileV4TopLevelKind
 import com.colink.android.network.camera.CameraStreamHost
 import com.colink.android.network.camera.EncodedCameraFrame
 import com.colink.android.network.camera.CameraDataFrame
@@ -200,6 +208,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.colink.android.util.CoLinkLog
+import com.colink.android.developer.TrafficMonitor
 import java.net.URI
 import java.net.URLEncoder
 import java.security.SecureRandom
@@ -454,6 +463,7 @@ data class RemoteFilesystemDownload(
     val requestId: String,
     val deviceId: String,
     val remotePath: String,
+    val expectedKind: String,
     val requestedAt: Long,
     val sessionId: String? = null,
     val error: String? = null,
@@ -492,6 +502,9 @@ class ConnectionManager @Inject constructor(
     private val lanNetworkMonitor: LanNetworkMonitor,
     private val messageRouter: MessageRouter,
     private val localFilesystem: LocalFilesystem,
+    private val fileV4Coordinator: FileV4Coordinator,
+    private val trafficMonitor: TrafficMonitor,
+    private val developerFaultManager: com.colink.android.developer.DeveloperFaultManager? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cameraStreamHost = CameraStreamHost(
@@ -559,6 +572,16 @@ class ConnectionManager @Inject constructor(
     private var swimSeq = 0L
     private val probeQueue = ArrayDeque<String>()
     private var probeRoundCandidates = emptyList<String>()
+
+    init {
+        fileV4Coordinator.attach(
+            send = { deviceId, business, correlationId, envelopeId ->
+                sendBusinessMessage(deviceId, business, correlationId, envelopeId)
+            },
+            version = ::peerBusinessVersion,
+            offerPolicy = ::fileV4IncomingOfferPolicy,
+        )
+    }
 
     val cloudState: StateFlow<CloudConnectionState> = _cloudState.asStateFlow()
     val remoteFilesystemDownloads: StateFlow<Map<String, RemoteFilesystemDownload>> =
@@ -632,6 +655,7 @@ class ConnectionManager @Inject constructor(
         suspectJob = null
         broadcastLeft()
         lanLifecycle.stopAndInvalidate()
+        lanWebSocketServer.stopFileV4Endpoint()
         musicSyncManager.reset()
         incomingTransfers.clear()
         cameraStreamHost.closeAll()
@@ -1211,6 +1235,7 @@ class ConnectionManager @Inject constructor(
         correlationId: String? = null,
         envelopeId: String? = null,
     ): Boolean {
+        check(developerFaultManager?.failSend(true, business.type) != true) { "LAN peer connection failed" }
         if (lanWebSocketServer.send(targetDeviceId, business, correlationId, envelopeId)) {
             return true
         }
@@ -1606,6 +1631,24 @@ class ConnectionManager @Inject constructor(
         business: BusinessEnvelope,
         route: String,
     ) {
+        if (trafficMonitor.isRecording()) {
+            val body = business.payload.toString()
+            trafficMonitor.recordMessage(
+                direction = "in",
+                peerDeviceId = fromDeviceId,
+                route = if (route == "cloud") "relay" else route,
+                kind = business.type,
+                sizeBytes = body.encodeToByteArray().size.toLong(),
+                status = "ok",
+                durationMs = 0,
+                correlationId = correlationId,
+                body = body,
+            )
+        }
+        if (isFileV4Control(business.type)) {
+            fileV4Coordinator.handle(fromDeviceId, correlationId, business)
+            return
+        }
         when (business.type) {
             TEXT_MESSAGE_TYPE -> saveInboundTextMessage(fromDeviceId, business, route)
             TEXT_MESSAGE_RECEIPT_TYPE -> handleTextMessageReceipt(fromDeviceId, business, route)
@@ -1752,7 +1795,7 @@ class ConnectionManager @Inject constructor(
             json.decodeFromJsonElement(FsListResultPayload.serializer(), response.payload)
         }
 
-    suspend fun downloadRemoteFilesystemFile(deviceId: String, path: String): Result<Unit> {
+    suspend fun downloadRemoteFilesystemFile(deviceId: String, path: String, expectedKind: String = "file"): Result<Unit> {
         if (remoteFilesystemSupport(deviceId) == RemoteFilesystemSupport.TOO_OLD) {
             return Result.failure(IllegalStateException("Remote device does not support filesystem browsing"))
         }
@@ -1761,6 +1804,7 @@ class ConnectionManager @Inject constructor(
             requestId = requestId,
             deviceId = deviceId,
             remotePath = path,
+            expectedKind = expectedKind,
             requestedAt = System.currentTimeMillis(),
         )
         pendingFilesystemDownloads[requestId] = download
@@ -1814,7 +1858,7 @@ class ConnectionManager @Inject constructor(
                 deviceId = deviceId,
                 request = BusinessEnvelope(
                     type = FS_UPLOAD_TYPE,
-                    payload = json.encodeToJsonElement(FsUploadPayload(path)),
+                    payload = json.encodeToJsonElement(FsUploadPayload(path, kind = "file")),
                 ),
                 expectedResponseType = FS_UPLOAD_READY_TYPE,
                 timeoutMillis = FILESYSTEM_UPLOAD_READY_TIMEOUT_MILLIS,
@@ -1822,15 +1866,56 @@ class ConnectionManager @Inject constructor(
             ).getOrThrow()
             check(response.type == FS_UPLOAD_READY_TYPE) { "Remote device did not authorize the upload" }
 
-            val prepared = beginOutgoingTransfer(contentResolver, deviceId, uri).getOrThrow()
-            updateRemoteFilesystemUpload(requestId) { it.copy(sessionId = prepared.sessionId) }
-            val offer = try {
-                buildFileOffer(contentResolver, uri, prepared.algorithm, prepared.sessionId)
-            } catch (error: Throwable) {
-                failOutgoingTransfer(prepared.sessionId, error.message)
-                throw error
+            if (useFileV4OrThrow(deviceId)) {
+                val sessionId = fileV4Coordinator.offerUris(deviceId, listOf(uri), correlationId = requestId).getOrThrow()
+                updateRemoteFilesystemUpload(requestId) { it.copy(sessionId = sessionId) }
+            } else {
+                val prepared = beginOutgoingTransfer(contentResolver, deviceId, uri).getOrThrow()
+                updateRemoteFilesystemUpload(requestId) { it.copy(sessionId = prepared.sessionId) }
+                val offer = try {
+                    buildFileOffer(contentResolver, uri, prepared.algorithm, prepared.sessionId)
+                } catch (error: Throwable) {
+                    failOutgoingTransfer(prepared.sessionId, error.message)
+                    throw error
+                }
+                sendFileOffer(deviceId, offer, correlationId = requestId).getOrThrow()
             }
-            sendFileOffer(deviceId, offer, correlationId = requestId).getOrThrow()
+        }.onFailure { error ->
+            updateRemoteFilesystemUpload(requestId) {
+                it.copy(error = error.message ?: "Upload could not start")
+            }
+        }
+    }
+
+    suspend fun uploadRemoteFilesystemDirectory(
+        deviceId: String,
+        path: String,
+        treeUri: Uri,
+    ): Result<Unit> {
+        try {
+            requireRemoteFilesystemUploadSupport(deviceId)
+            check(useFileV4OrThrow(deviceId)) { "Directory upload requires file transfer v4" }
+        } catch (error: Throwable) {
+            return Result.failure(error)
+        }
+        val requestId = UUID.randomUUID().toString()
+        rememberRemoteFilesystemUpload(
+            RemoteFilesystemUpload(requestId, deviceId, path, System.currentTimeMillis()),
+        )
+        return runCatching {
+            val (_, response) = requestFilesystemWithId(
+                deviceId = deviceId,
+                request = BusinessEnvelope(
+                    type = FS_UPLOAD_TYPE,
+                    payload = json.encodeToJsonElement(FsUploadPayload(path, kind = "directory")),
+                ),
+                expectedResponseType = FS_UPLOAD_READY_TYPE,
+                timeoutMillis = FILESYSTEM_UPLOAD_READY_TIMEOUT_MILLIS,
+                requestId = requestId,
+            ).getOrThrow()
+            check(response.type == FS_UPLOAD_READY_TYPE) { "Remote device did not authorize the upload" }
+            val sessionId = fileV4Coordinator.offerTree(deviceId, treeUri, correlationId = requestId).getOrThrow()
+            updateRemoteFilesystemUpload(requestId) { it.copy(sessionId = sessionId) }
         }.onFailure { error ->
             updateRemoteFilesystemUpload(requestId) {
                 it.copy(error = error.message ?: "Upload could not start")
@@ -3063,16 +3148,39 @@ class ConnectionManager @Inject constructor(
                     sendFilesystemError(fromDeviceId, requestId, "generic", "Invalid download request")
                     return
                 }
-                runFilesystemOperation { localFilesystem.download(request) }
+                val supportsDirectories = peerBusinessVersion(fromDeviceId)
+                    ?.let { supportsBusinessProtocolAtLeast(it, major = 1, minor = FILE_V4_MIN_BUSINESS_MINOR) } == true
+                runFilesystemOperation { localFilesystem.download(request, allowDirectory = supportsDirectories) }
                     .onSuccess { file ->
-                        runCatching { buildFileOffer(file, fileChecksumAlgorithmFor(fromDeviceId)) }
-                            .onSuccess { offer ->
-                                sendFileOffer(fromDeviceId, offer, correlationId = requestId)
-                                    .onFailure { error ->
-                                        sendFilesystemOperationError(fromDeviceId, requestId, error)
-                                    }
+                        when (fileV4Coordinator.selectTransfer(fromDeviceId)) {
+                            FileV4Selection.RouteUnavailable -> sendFilesystemError(
+                                fromDeviceId,
+                                requestId,
+                                "transfer_unavailable",
+                                "File transfer v4 forced route is unavailable",
+                            )
+                            FileV4Selection.V4 -> {
+                                fileV4Coordinator.offerFiles(fromDeviceId, listOf(file), correlationId = requestId)
+                                    .onFailure { error -> sendFilesystemOperationError(fromDeviceId, requestId, error) }
                             }
-                            .onFailure { error -> sendFilesystemOperationError(fromDeviceId, requestId, error) }
+                            FileV4Selection.Legacy -> {
+                                if (file.isDirectory) {
+                                    sendFilesystemError(
+                                        fromDeviceId,
+                                        requestId,
+                                        "transfer_unavailable",
+                                        "Directory transfer has no available file v4 route",
+                                    )
+                                } else {
+                                    runCatching { buildFileOffer(file, fileChecksumAlgorithmFor(fromDeviceId)) }
+                                        .onSuccess { offer ->
+                                            sendFileOffer(fromDeviceId, offer, correlationId = requestId)
+                                                .onFailure { error -> sendFilesystemOperationError(fromDeviceId, requestId, error) }
+                                        }
+                                        .onFailure { error -> sendFilesystemOperationError(fromDeviceId, requestId, error) }
+                                }
+                            }
+                        }
                     }
                     .onFailure { sendFilesystemOperationError(fromDeviceId, requestId, it) }
             }
@@ -3081,9 +3189,34 @@ class ConnectionManager @Inject constructor(
                     sendFilesystemError(fromDeviceId, requestId, "invalid_path", "Invalid upload request")
                     return
                 }
+                if (request.kind !in setOf("file", "directory")) {
+                    sendFilesystemError(fromDeviceId, requestId, "invalid_path", "Invalid upload kind")
+                    return
+                }
+                if (request.kind == "directory") {
+                    val selection = fileV4Coordinator.selectTransfer(fromDeviceId)
+                    if (selection != FileV4Selection.V4) {
+                        sendFilesystemError(
+                            fromDeviceId,
+                            requestId,
+                            "transfer_unavailable",
+                            if (selection == FileV4Selection.RouteUnavailable) {
+                                "File transfer v4 forced route is unavailable"
+                            } else {
+                                "Directory upload has no available file v4 route"
+                            },
+                        )
+                        return
+                    }
+                }
                 runFilesystemOperation { localFilesystem.authorizeUpload(request.path) }
                     .onSuccess { destination ->
-                        val authorization = PendingFilesystemUpload(fromDeviceId, destination)
+                        val authorization = PendingFilesystemUpload(
+                            fromDeviceId,
+                            destination,
+                            request.kind,
+                            System.currentTimeMillis(),
+                        )
                         val reserved = synchronized(filesystemUploadLock) {
                             pendingFilesystemUploads.values.none {
                                 it.destination.target == destination.target
@@ -3282,12 +3415,73 @@ class ConnectionManager @Inject constructor(
     ): PendingFilesystemUpload? {
         val requestId = correlationId ?: return null
         val authorization = pendingFilesystemUploads[requestId] ?: return null
-        if (authorization.deviceId != fromDeviceId) {
+        if (!isFileV4AuthorizationBound(
+                authorizedDeviceId = authorization.deviceId,
+                authorizedCorrelationId = requestId,
+                authorizedAt = authorization.authorizedAt,
+                fromDeviceId = fromDeviceId,
+                correlationId = correlationId,
+                now = System.currentTimeMillis(),
+                lifetimeMillis = FILESYSTEM_UPLOAD_READY_TIMEOUT_MILLIS,
+            )
+        ) {
+            pendingFilesystemUploads.remove(requestId, authorization)
             return null
         }
         return pendingFilesystemUploads.remove(requestId, authorization)
             .takeIf { it }
             ?.let { authorization }
+    }
+
+    private suspend fun fileV4IncomingOfferPolicy(
+        fromDeviceId: String,
+        correlationId: String?,
+        sessionId: String,
+        summary: FileV4Summary,
+    ): FileV4IncomingOfferPolicy {
+        val upload = consumeFilesystemUploadAuthorization(fromDeviceId, correlationId)
+        if (upload != null) {
+            val expectedKind = if (upload.kind == "directory") "dir" else "file"
+            if (!matchesFileV4TopLevelKind(summary, expectedKind)) {
+                return FileV4IncomingOfferPolicy(
+                    rejectReason = REASON_TRANSFER_GENERIC,
+                    rejectMessage = "The offered item does not match the authorized upload",
+                )
+            }
+            return FileV4IncomingOfferPolicy(autoAccept = true, uploadDestination = upload.destination)
+        }
+        val requested = correlationId?.let { requestId ->
+            val download = pendingFilesystemDownloads[requestId] ?: return@let null
+            if (!isFileV4AuthorizationBound(
+                    authorizedDeviceId = download.deviceId,
+                    authorizedCorrelationId = requestId,
+                    authorizedAt = download.requestedAt,
+                    fromDeviceId = fromDeviceId,
+                    correlationId = correlationId,
+                    now = System.currentTimeMillis(),
+                    lifetimeMillis = FILE_OFFER_TIMEOUT_MILLIS,
+                )
+            ) {
+                pendingFilesystemDownloads.remove(requestId, download)
+                return@let null
+            }
+            pendingFilesystemDownloads.remove(requestId, download)
+            val expectedKind = if (download.expectedKind == "directory") "dir" else "file"
+            if (!matchesFileV4TopLevelKind(summary, expectedKind)) {
+                updateRemoteFilesystemDownload(requestId) {
+                    it.copy(error = "The offered item does not match the requested download")
+                }
+                return FileV4IncomingOfferPolicy(
+                    rejectReason = REASON_TRANSFER_GENERIC,
+                    rejectMessage = "The offered item does not match the requested download",
+                )
+            }
+            updateRemoteFilesystemDownload(requestId) {
+                it.copy(sessionId = sessionId, error = null)
+            }
+            download
+        }
+        return FileV4IncomingOfferPolicy(autoAccept = requested != null)
     }
 
     private suspend fun handleFileOffer(
@@ -3342,6 +3536,10 @@ class ConnectionManager @Inject constructor(
                 direction = FileTransferDirection.Incoming,
                 fileName = payload.fileName,
                 fileSize = payload.fileSize,
+                fileCount = 1,
+                dirCount = 0,
+                topLevelCount = 1,
+                topLevelNames = emptyList(),
                 transferredBytes = 0,
                 totalChunks = payload.totalChunks,
                 status = "offered",
@@ -3400,8 +3598,9 @@ class ConnectionManager @Inject constructor(
     suspend fun acceptFileOffer(
         sessionId: String,
         uploadDestination: AuthorizedUploadDestination? = null,
-    ): Result<Unit> =
-        runCatching {
+    ): Result<Unit> {
+        if (fileV4Coordinator.owns(sessionId)) return fileV4Coordinator.accept(sessionId)
+        return runCatching {
             val transfer = fileTransferRepository.get(sessionId) ?: error("transfer not found")
             require(transfer.status == "offered") { "transfer is no longer available" }
             val protocol = fileTransferProtocols[sessionId] ?: FileTransferProtocol.V2
@@ -3500,6 +3699,29 @@ class ConnectionManager @Inject constructor(
                 watchFileV3RelayIncoming(sessionId)
             }
         }
+    }
+
+    suspend fun selectFileTransfer(targetDeviceId: String): FileV4Selection =
+        fileV4Coordinator.selectTransfer(targetDeviceId)
+
+    private suspend fun useFileV4OrThrow(targetDeviceId: String): Boolean =
+        when (selectFileTransfer(targetDeviceId)) {
+            FileV4Selection.V4 -> true
+            FileV4Selection.Legacy -> false
+            FileV4Selection.RouteUnavailable -> error(localizedTransferError(R.string.file_v4_route_unavailable))
+        }
+
+    suspend fun sendFileV4(
+        targetDeviceId: String,
+        uris: List<Uri>,
+        correlationId: String? = null,
+    ): Result<String> = fileV4Coordinator.offerUris(targetDeviceId, uris, correlationId)
+
+    suspend fun sendFileV4Tree(
+        targetDeviceId: String,
+        treeUri: Uri,
+        correlationId: String? = null,
+    ): Result<String> = fileV4Coordinator.offerTree(targetDeviceId, treeUri, correlationId)
 
     suspend fun beginOutgoingTransfer(
         contentResolver: ContentResolver,
@@ -3524,6 +3746,10 @@ class ConnectionManager @Inject constructor(
                     direction = FileTransferDirection.Outgoing,
                     fileName = metadata.name,
                     fileSize = metadata.size,
+                    fileCount = 1,
+                    dirCount = 0,
+                    topLevelCount = 1,
+                    topLevelNames = emptyList(),
                     transferredBytes = 0,
                     totalChunks = totalChunks,
                     status = "computing",
@@ -3579,6 +3805,10 @@ class ConnectionManager @Inject constructor(
                 direction = FileTransferDirection.Outgoing,
                 fileName = offer.payload.fileName,
                 fileSize = offer.payload.fileSize,
+                fileCount = 1,
+                dirCount = 0,
+                topLevelCount = 1,
+                topLevelNames = emptyList(),
                 transferredBytes = 0,
                 totalChunks = offer.payload.totalChunks,
                 status = "offered",
@@ -3660,8 +3890,9 @@ class ConnectionManager @Inject constructor(
         }
     }
 
-    suspend fun rejectFileOffer(sessionId: String, reason: String = REASON_TRANSFER_USER_REJECTED): Result<Unit> =
-        runCatching {
+    suspend fun rejectFileOffer(sessionId: String, reason: String = REASON_TRANSFER_USER_REJECTED): Result<Unit> {
+        if (fileV4Coordinator.owns(sessionId)) return fileV4Coordinator.reject(sessionId, reason)
+        return runCatching {
             val transfer = fileTransferRepository.get(sessionId) ?: error("transfer not found")
             val protocol = fileTransferProtocols[sessionId] ?: FileTransferProtocol.V2
             val message = transferErrorMessage(reason)
@@ -3694,6 +3925,7 @@ class ConnectionManager @Inject constructor(
             }
             fileTransferProtocols.remove(sessionId, protocol)
         }
+    }
 
     fun startLanPairing(deviceId: String) {
         scope.launch {
@@ -3748,6 +3980,14 @@ class ConnectionManager @Inject constructor(
         scope.launch {
             disconnectLanPeer(deviceId)
         }
+    }
+
+    fun dropCloudForDeveloper(): Boolean = cloudWebSocketClient.dropConnection()
+
+    fun dropLanForDeveloper(deviceId: String): Boolean {
+        val client = lanWebSocketClient.dropConnection(deviceId)
+        val server = lanWebSocketServer.dropConnection(deviceId)
+        return client || server
     }
 
     suspend fun disconnectLanPeer(deviceId: String) {
@@ -5864,8 +6104,9 @@ class ConnectionManager @Inject constructor(
         sessionId: String,
         reason: String = REASON_TRANSFER_USER_CANCELLED,
         message: String = transferErrorMessage(reason),
-    ): Result<Unit> =
-        runCatching {
+    ): Result<Unit> {
+        if (fileV4Coordinator.owns(sessionId)) return fileV4Coordinator.cancel(sessionId, reason, message)
+        return runCatching {
             val transfer = fileTransferRepository.get(sessionId) ?: error("transfer not found")
             val protocol = fileTransferProtocols[sessionId] ?: FileTransferProtocol.V2
             val incoming = incomingTransfers.remove(sessionId)
@@ -5907,6 +6148,7 @@ class ConnectionManager @Inject constructor(
                 sendBusinessMessage(targetDeviceId = transfer.deviceId, business = cancel).getOrThrow()
             }
         }
+    }
 
     private fun shouldSendFileAck(nextExpectedIndex: Long, totalChunks: Long): Boolean =
         nextExpectedIndex > 0 &&
@@ -6389,6 +6631,8 @@ private data class PendingFilesystemRequest(
 private data class PendingFilesystemUpload(
     val deviceId: String,
     val destination: AuthorizedUploadDestination,
+    val kind: String = "file",
+    val authorizedAt: Long,
 )
 
 private data class PendingSystemControlQuery(

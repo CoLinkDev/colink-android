@@ -6,6 +6,8 @@ import com.colink.android.crypto.Handshake
 import com.colink.android.crypto.LanSessionCrypto
 import com.colink.android.data.local.datastore.SettingsDataStore
 import com.colink.android.domain.model.DeviceIdentity
+import com.colink.android.developer.DeveloperFaultManager
+import com.colink.android.developer.TrafficMonitor
 import com.colink.android.network.message.AuthChallengePayload
 import com.colink.android.network.message.AuthResponsePayload
 import com.colink.android.network.message.BUSINESS_PROTOCOL_VERSION
@@ -30,12 +32,15 @@ import com.colink.android.network.message.SwimPayload
 import com.colink.android.network.message.VersionAckPayload
 import com.colink.android.network.message.checkBusinessProtocolVersion
 import com.colink.android.network.message.checkLanProtocolVersion
+import com.colink.android.network.filev4.FileV4DataRegistry
+import com.colink.android.network.filev4.fileV4DataRoutes
 import com.colink.android.network.message.negotiatedLanProtocolVersion
 import com.colink.android.network.message.supportsLanKeyExchange
 import com.colink.android.network.message.supportsLanKeyExchangeNonce
 import com.colink.android.network.message.supportsLanPairString
 import com.colink.android.network.message.supportsLanPairStringV2
 import com.colink.android.network.transfer.FileDataFrame
+import com.colink.android.network.tls.createEphemeralTlsServerIdentity
 import com.colink.android.network.camera.CameraDataFrame
 import com.colink.android.util.CoLinkLog
 import io.ktor.http.ContentType
@@ -76,17 +81,13 @@ import io.netty.handler.ssl.SslHandler
 import io.netty.handler.timeout.ReadTimeoutHandler
 import java.io.InputStream
 import java.io.InterruptedIOException
-import java.math.BigInteger
 import java.net.BindException
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
-import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.security.spec.ECGenParameterSpec
 import java.util.Base64
-import java.util.Date
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -114,18 +115,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.bouncycastle.asn1.x500.X500Name
-import org.bouncycastle.asn1.x509.BasicConstraints
-import org.bouncycastle.asn1.x509.ExtendedKeyUsage
-import org.bouncycastle.asn1.x509.Extension
-import org.bouncycastle.asn1.x509.GeneralName
-import org.bouncycastle.asn1.x509.GeneralNames
-import org.bouncycastle.asn1.x509.KeyPurposeId
-import org.bouncycastle.asn1.x509.KeyUsage
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
-import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 
 const val LAN_PORT = 27_777
 private const val MIN_LAN_PORT = 1_024
@@ -140,7 +129,6 @@ private const val SWIM_MAX_BODY_BYTES = 16 * 1024
 private const val CAMERA_SEND_BUFFER_CAPACITY = 3
 private const val FILE_V3_PROGRESS_INTERVAL_MILLIS = 500L
 private const val WEBSOCKET_SHUTDOWN_TIMEOUT_MILLIS = 1_000L
-private const val TEMPORARY_CERTIFICATE_VALIDITY_MILLIS = 24L * 60L * 60L * 1_000L
 private val RANGE_HEADER = Regex("bytes=(\\d+)-")
 private val HTTP_MISDIRECTED_REQUEST = HttpStatusCode(421, "Misdirected Request")
 private const val REASON_AUTH_UNKNOWN_DEVICE = "colink:auth.unknown_device.v1"
@@ -166,6 +154,9 @@ class LanWebSocketServer @Inject constructor(
     private val lanTrustStore: LanTrustStore,
     private val pairingCoordinator: LanPairingCoordinator,
     private val pairStringStore: PairStringStore,
+    private val fileV4DataRegistry: FileV4DataRegistry,
+    private val developerFaultManager: DeveloperFaultManager? = null,
+    private val trafficMonitor: TrafficMonitor? = null,
 ) {
     private val peers = ConcurrentHashMap<String, ServerPeerConnection>()
     private val transferTokens = ConcurrentHashMap<String, String>()
@@ -181,6 +172,8 @@ class LanWebSocketServer @Inject constructor(
     private var engine: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
     private var port: Int? = null
     private var tlsCertificate: TemporaryTlsCertificate? = null
+    private var fileV4Engine: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
+    private var fileV4Port: Int? = null
     private var listener: Listener? = null
     internal var requestReadTimeoutSeconds: Int = (HANDSHAKE_TIMEOUT_MILLIS / 1_000L).toInt()
 
@@ -192,7 +185,7 @@ class LanWebSocketServer @Inject constructor(
         }
         stopping.set(false)
         this.listener = listener
-        val temporaryTlsCertificate = runCatching { createTemporaryTlsCertificate() }
+        val temporaryTlsCertificate = runCatching { persistentTlsCertificate() }
             .getOrElse { error ->
                 CoLinkLog.w("LAN", "failed to create TLS certificate", error)
                 stopping.set(true)
@@ -245,7 +238,6 @@ class LanWebSocketServer @Inject constructor(
             transferTokens.clear()
             transferConnections.clear()
             fileV3Transfers.clear()
-            tlsCertificate = null
             cameraTokens.clear()
             cameraV2Tokens.clear()
             cameraConnections.clear()
@@ -261,6 +253,60 @@ class LanWebSocketServer @Inject constructor(
     @Synchronized
     fun isRunning(): Boolean = engine != null
 
+    @Synchronized
+    fun currentPort(): Int? = port
+
+    @Synchronized
+    fun currentTlsFingerprint(): String? = tlsCertificate?.fingerprint
+
+    private fun persistentTlsCertificate(): TemporaryTlsCertificate =
+        tlsCertificate ?: createTemporaryTlsCertificate().also { tlsCertificate = it }
+
+    /** Independent of LAN availability; retained until ConnectionManager stops. */
+    @Synchronized
+    fun startFileV4Endpoint(): Int? {
+        fileV4Port?.let { return it }
+        var candidate: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
+        return try {
+            val certificate = persistentTlsCertificate()
+            val rootConfig = serverConfig(applicationEnvironment()) {
+                watchPaths = emptyList()
+                module {
+                    routing { fileV4DataRoutes(fileV4DataRegistry, trafficMonitor = trafficMonitor) }
+                }
+            }
+            val endpoint = embeddedServer(Netty, rootConfig = rootConfig, configure = {
+                connectors.add(EngineConnectorBuilder().apply {
+                    host = "127.0.0.1"
+                    port = 0
+                })
+                channelPipelineConfig = {
+                    addFirst("ssl", certificate.sslContext.newHandler(channel().alloc()))
+                }
+            })
+            candidate = endpoint
+            endpoint.start(wait = false)
+            val boundPort = runBlocking { endpoint.engine.resolvedConnectors().single().port }
+            fileV4Engine = endpoint
+            fileV4Port = boundPort
+            boundPort
+        } catch (error: Exception) {
+            runCatching { candidate?.stop(gracePeriodMillis = 0, timeoutMillis = 0) }
+            CoLinkLog.w("LAN", "failed to start file v4 loopback endpoint", error)
+            null
+        }
+    }
+
+    @Synchronized
+    fun stopFileV4Endpoint() {
+        try {
+            fileV4Engine?.stop(gracePeriodMillis = 500, timeoutMillis = 1_000)
+        } finally {
+            fileV4Engine = null
+            fileV4Port = null
+        }
+    }
+
     fun createPairString(identity: DeviceIdentity, legacy: Boolean = false): String =
         pairStringStore.issue(identity, legacy)
 
@@ -274,10 +320,18 @@ class LanWebSocketServer @Inject constructor(
                 install(WebSockets)
                 routing {
                     post("/peer/swim/v1") { call.handleSwimPing() }
-                    webSocket("/peer") { trackSession(this, ::handlePeer) }
+                    webSocket("/peer") {
+                        trafficMonitor?.recordWebSocket("connect", "lan", "ok")
+                        try {
+                            trackSession(this, ::handlePeer)
+                        } finally {
+                            trafficMonitor?.recordWebSocket("disconnect", "lan", "closed")
+                        }
+                    }
                     webSocket("/transfer/{sessionId}") { trackSession(this, ::handleTransfer) }
                     webSocket("/camera-stream/{sessionId}") { trackSession(this, ::handleCamera) }
                     get("/transfer/v3/{sessionId}") { call.handleFileV3Transfer() }
+                    fileV4DataRoutes(fileV4DataRegistry, trafficMonitor = trafficMonitor)
                     get("/camera/v2/{sessionId}") { call.handleCameraV2Stream() }
                 }
             }
@@ -293,6 +347,7 @@ class LanWebSocketServer @Inject constructor(
                 requestReadTimeoutSeconds = this@LanWebSocketServer.requestReadTimeoutSeconds
                 channelPipelineConfig = {
                     addFirst("colink-tls-multiplexer", TlsOrPlaintextHandler(certificate.sslContext))
+                    developerFaultManager?.let { addAfter("codec", "developer-lan-http", com.colink.android.developer.LanHttpFaultHandler(it)) }
                 }
             },
         )
@@ -575,6 +630,13 @@ class LanWebSocketServer @Inject constructor(
     fun hasPeer(deviceId: String): Boolean = peers.containsKey(deviceId)
 
     fun peerBusinessVersion(deviceId: String): String? = peers[deviceId]?.businessVersion
+
+    fun dropConnection(deviceId: String): Boolean {
+        val active = peers[deviceId] ?: return false
+        active.session.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        CoLinkLog.w("Developer", "fault fired kind=disconnect transport=lan")
+        return true
+    }
 
     suspend fun disconnect(deviceId: String) {
         peers.remove(deviceId)?.let { runCatching { it.session.close() } }
@@ -1515,52 +1577,17 @@ class LanWebSocketServer @Inject constructor(
     }
 
     private fun createTemporaryTlsCertificate(): TemporaryTlsCertificate {
-        val keyPair = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
-        }.generateKeyPair()
-        val now = System.currentTimeMillis()
-        val subject = X500Name("CN=CoLink LAN Transfer")
-        val certificateBuilder = JcaX509v3CertificateBuilder(
-            subject,
-            BigInteger(160, SecureRandom()),
-            Date(now - 60_000),
-            Date(now + TEMPORARY_CERTIFICATE_VALIDITY_MILLIS),
-            subject,
-            keyPair.public,
-        ).apply {
-            addExtension(Extension.basicConstraints, true, BasicConstraints(false))
-            addExtension(Extension.keyUsage, true, KeyUsage(KeyUsage.digitalSignature))
-            addExtension(
-                Extension.extendedKeyUsage,
-                false,
-                ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth),
-            )
-            val addresses = localIpAddresses()
-            if (addresses.isNotEmpty()) {
-                addExtension(
-                    Extension.subjectAlternativeName,
-                    false,
-                    GeneralNames(addresses.map { GeneralName(GeneralName.iPAddress, it) }.toTypedArray()),
-                )
-            }
-        }
-        val provider = BouncyCastleProvider()
-        val certificate = JcaX509CertificateConverter()
-            .setProvider(provider)
-            .getCertificate(
-                certificateBuilder.build(
-                    JcaContentSignerBuilder("SHA256withECDSA")
-                        .setProvider(provider)
-                        .build(keyPair.private),
-                ),
-            )
-        val sslContext = SslContextBuilder.forServer(keyPair.private, certificate)
+        val identity = createEphemeralTlsServerIdentity(
+            commonName = "CoLink LAN Transfer",
+            subjectAlternativeIpAddresses = localIpAddresses(),
+        )
+        val sslContext = SslContextBuilder.forServer(identity.privateKey, identity.certificate)
             .protocols("TLSv1.3", "TLSv1.2")
             .build()
-        val fingerprint = MessageDigest.getInstance("SHA-256")
-            .digest(certificate.encoded)
-            .joinToString(separator = "") { "%02x".format(it) }
-        return TemporaryTlsCertificate(sslContext = sslContext, fingerprint = "sha256:$fingerprint")
+        return TemporaryTlsCertificate(
+            sslContext = sslContext,
+            fingerprint = "sha256:${identity.fingerprintSha256}",
+        )
     }
 
     private fun localIpAddresses(): List<String> {

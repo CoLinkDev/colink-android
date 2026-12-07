@@ -3,6 +3,7 @@ package com.colink.android.ui.filesystem
 import android.content.Context
 import android.content.ContentResolver
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -210,14 +211,18 @@ class RemoteFilesystemViewModel @Inject constructor(
     }
 
     fun download(entry: FsEntry) {
-        if (entry.kind != "file") {
+        if (entry.kind !in setOf("file", "directory", "dir")) {
             return
         }
         val path = _uiState.value.currentPath ?: return
         val targetPath = remoteChild(path, entry.name)
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(error = null) }
-            connectionManager.downloadRemoteFilesystemFile(deviceId, targetPath)
+            connectionManager.downloadRemoteFilesystemFile(
+                deviceId,
+                targetPath,
+                if (entry.kind in setOf("directory", "dir")) "directory" else "file",
+            )
                 .onFailure { error ->
                     _uiState.update {
                         it.copy(error = error.userMessage())
@@ -246,6 +251,26 @@ class RemoteFilesystemViewModel @Inject constructor(
                     _uiState.update { it.copy(error = error.userMessage()) }
                     return@launch
                 }
+            }
+        }
+    }
+
+    fun uploadDirectory(treeUri: Uri) {
+        val directory = _uiState.value.currentPath ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(error = null) }
+            val name = DocumentFile.fromTreeUri(context, treeUri)?.name
+                ?.takeIf { it.isNotBlank() }
+                ?: run {
+                    _uiState.update { it.copy(error = localizedContext().getString(R.string.file_v4_folder_unavailable)) }
+                    return@launch
+                }
+            connectionManager.uploadRemoteFilesystemDirectory(
+                deviceId,
+                remoteChild(directory, name),
+                treeUri,
+            ).onFailure { error ->
+                _uiState.update { it.copy(error = error.userMessage()) }
             }
         }
     }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Button
@@ -74,6 +75,11 @@ internal fun PermissionsPage(
     ) {
         permissionRefreshKey += 1
     }
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        permissionRefreshKey += 1
+    }
     val permissionStatus = remember(context, permissionRefreshKey) {
         PermissionStatus(
             batteryOptimizationDisabled = context
@@ -88,6 +94,11 @@ internal fun PermissionsPage(
                 context,
                 Manifest.permission.CAMERA,
             ) == PackageManager.PERMISSION_GRANTED,
+            storageAllowed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ) == PackageManager.PERMISSION_GRANTED,
         )
     }
 
@@ -132,7 +143,19 @@ internal fun PermissionsPage(
             granted = permissionStatus.cameraAllowed,
             onRequest = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
         ),
-    )
+    ) + if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+        listOf(
+            PermissionItem(
+                icon = Icons.Default.Folder,
+                title = stringResource(R.string.onboarding_storage_title),
+                body = stringResource(R.string.onboarding_storage_body),
+                granted = permissionStatus.storageAllowed,
+                onRequest = { storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) },
+            ),
+        )
+    } else {
+        emptyList()
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -199,6 +222,7 @@ private data class PermissionStatus(
     val batteryOptimizationDisabled: Boolean,
     val notificationsAllowed: Boolean,
     val cameraAllowed: Boolean,
+    val storageAllowed: Boolean,
 )
 
 private data class PermissionItem(

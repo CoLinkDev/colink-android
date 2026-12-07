@@ -55,6 +55,9 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.FileCopy
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LaptopMac
@@ -65,6 +68,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -109,6 +113,10 @@ import com.colink.android.ui.components.BadgeChip
 import com.colink.android.ui.components.DestinationDeviceDialog
 import com.colink.android.ui.components.EmptyState
 import com.colink.android.ui.transfers.TransfersViewModel
+import com.colink.android.ui.transfers.TransferContentKind
+import com.colink.android.ui.transfers.contentPresentation
+import com.colink.android.ui.transfers.displayTitle
+import com.colink.android.ui.transfers.shouldShowTransferRoute
 import com.colink.android.ui.transfers.openTransferFile
 import android.widget.Toast
 import java.text.DateFormat
@@ -143,6 +151,7 @@ fun ConversationScreen(
     var draft by rememberSaveable(selectedDeviceId) { mutableStateOf("") }
     var pendingFileUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingFileTargetDeviceId by remember { mutableStateOf<String?>(null) }
+    var pendingFolderUri by remember { mutableStateOf<Uri?>(null) }
 
 
 
@@ -164,14 +173,22 @@ fun ConversationScreen(
             }
         }
         val targetDeviceId = pendingFileTargetDeviceId
-        pendingFileTargetDeviceId = null
-        if (targetDeviceId != null) {
-            uris.forEach { uri ->
-                transferViewModel.send(context.contentResolver, targetDeviceId, uri)
-            }
+        if (targetDeviceId == null) {
+            pendingFileUris = uris
         } else {
             pendingFileUris = uris
         }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) {
+            pendingFileTargetDeviceId = null
+            return@rememberLauncherForActivityResult
+        }
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        pendingFolderUri = uri
     }
 
     LaunchedEffect(messageUiState.message) {
@@ -316,6 +333,10 @@ fun ConversationScreen(
                         pendingFileTargetDeviceId = deviceId
                         filePicker.launch(openDocumentMimeTypes)
                     },
+                    onPickFolder = {
+                        pendingFileTargetDeviceId = deviceId
+                        folderPicker.launch(null)
+                    },
                     onAcceptTransfer = transferViewModel::accept,
                     onRejectTransfer = transferViewModel::reject,
                     onCancelTransfer = transferViewModel::cancel,
@@ -341,7 +362,39 @@ fun ConversationScreen(
     }
 
     val pendingUris = pendingFileUris
-    if (pendingUris.isNotEmpty()) {
+    val pendingTarget = pendingFileTargetDeviceId
+    if (pendingUris.isNotEmpty() && pendingTarget != null) {
+        AlertDialog(
+            onDismissRequest = {
+                pendingFileUris = emptyList()
+                pendingFileTargetDeviceId = null
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.UploadFile,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text(stringResource(R.string.file_v4_confirm_title)) },
+            text = {
+                Text(stringResource(R.string.file_v4_confirm_files, pendingUris.size, selectedDevice?.name ?: pendingTarget))
+            },
+            confirmButton = {
+                Button(onClick = {
+                    transferViewModel.sendBatch(context.contentResolver, pendingTarget, pendingUris)
+                    pendingFileUris = emptyList()
+                    pendingFileTargetDeviceId = null
+                }) { Text(stringResource(R.string.send_btn)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingFileUris = emptyList()
+                    pendingFileTargetDeviceId = null
+                }) { Text(stringResource(R.string.cancel_btn)) }
+            },
+        )
+    } else if (pendingUris.isNotEmpty()) {
         DestinationDeviceDialog(
             devices = targetDevices,
             initialDeviceId = deviceId,
@@ -349,14 +402,46 @@ fun ConversationScreen(
                 pendingFileUris = emptyList()
                 pendingFileTargetDeviceId = null
             },
-            onSelect = { deviceId ->
-                pendingUris.forEach { uri ->
-                    transferViewModel.send(context.contentResolver, deviceId, uri)
-                }
+            onSelect = { selectedTarget ->
+                transferViewModel.sendBatch(context.contentResolver, selectedTarget, pendingUris)
                 pendingFileUris = emptyList()
                 pendingFileTargetDeviceId = null
             },
         )
+    }
+
+    pendingFolderUri?.let { folderUri ->
+        val target = pendingFileTargetDeviceId
+        if (target != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    pendingFolderUri = null
+                    pendingFileTargetDeviceId = null
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.CreateNewFolder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                title = { Text(stringResource(R.string.file_v4_confirm_title)) },
+                text = { Text(stringResource(R.string.file_v4_confirm_folder, selectedDevice?.name ?: target)) },
+                confirmButton = {
+                    Button(onClick = {
+                        transferViewModel.sendTree(target, folderUri)
+                        pendingFolderUri = null
+                        pendingFileTargetDeviceId = null
+                    }) { Text(stringResource(R.string.send_btn)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        pendingFolderUri = null
+                        pendingFileTargetDeviceId = null
+                    }) { Text(stringResource(R.string.cancel_btn)) }
+                },
+            )
+        }
     }
 
     detailTransfer?.let { transfer ->
@@ -378,6 +463,7 @@ private fun ConversationContent(
     onDraftChange: (String) -> Unit,
     onSendText: () -> Unit,
     onPickFile: () -> Unit,
+    onPickFolder: () -> Unit,
     onAcceptTransfer: (String) -> Unit,
     onRejectTransfer: (String) -> Unit,
     onCancelTransfer: (String) -> Unit,
@@ -409,6 +495,7 @@ private fun ConversationContent(
             onDraftChange = onDraftChange,
             onSendText = onSendText,
             onSendFile = onPickFile,
+            onSendFolder = onPickFolder,
             interactionEnabled = sendEnabled,
             sendEnabled = draft.isNotBlank() && !isSendingMessage && sendEnabled,
             placeholderText = stringResource(R.string.message_placeholder),
@@ -422,6 +509,7 @@ private fun ChatInputBar(
     onDraftChange: (String) -> Unit,
     onSendText: () -> Unit,
     onSendFile: () -> Unit,
+    onSendFolder: () -> Unit,
     interactionEnabled: Boolean,
     sendEnabled: Boolean,
     placeholderText: String,
@@ -449,6 +537,18 @@ private fun ChatInputBar(
                 Icon(
                     imageVector = Icons.Default.AttachFile,
                     contentDescription = stringResource(R.string.send_file_desc),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = onSendFolder,
+                enabled = interactionEnabled,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CreateNewFolder,
+                    contentDescription = stringResource(R.string.send_folder_desc),
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -669,6 +769,8 @@ private fun TransferBubble(
     modifier: Modifier = Modifier,
 ) {
     val outgoing = transfer.direction == FileTransferDirection.Outgoing
+    val content = transfer.contentPresentation()
+    val title = transfer.displayTitle(LocalContext.current.resources)
     val timeText = remember(transfer.updatedAt) {
         DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(transfer.updatedAt))
     }
@@ -738,10 +840,10 @@ private fun TransferBubble(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (transfer.direction == FileTransferDirection.Incoming) {
-                                Icons.Default.FileUpload
-                            } else {
-                                Icons.Default.UploadFile
+                            imageVector = when (content.kind) {
+                                TransferContentKind.Folder -> Icons.Default.Folder
+                                TransferContentKind.MultipleItems -> Icons.Default.FileCopy
+                                TransferContentKind.File -> if (outgoing) Icons.Default.UploadFile else Icons.Default.FileUpload
                             },
                             contentDescription = null,
                             tint = if (outgoing) {
@@ -754,7 +856,7 @@ private fun TransferBubble(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = transfer.fileName.ifBlank { stringResource(R.string.unnamed_file) },
+                            text = title,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -871,11 +973,7 @@ private fun TransferBubble(
             }
         }
 
-        val routeName = when (transfer.route) {
-            "lan" -> stringResource(R.string.route_lan)
-            "cloud" -> stringResource(R.string.route_cloud)
-            else -> transfer.route
-        }
+        val routeName = if (shouldShowTransferRoute(transfer.route, transfer.status)) transferRouteLabel(transfer.route) else null
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp),
@@ -894,11 +992,13 @@ private fun TransferBubble(
                     modifier = Modifier.size(13.dp),
                 )
             }
-            Text(
-                text = routeName,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-            )
+            if (routeName != null) {
+                Text(
+                    text = routeName,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                )
+            }
         }
     }
 }
@@ -942,11 +1042,7 @@ private fun TransferDetailSheet(
     } else {
         stringResource(R.string.transfer_direction_outgoing)
     }
-    val routeText = when (transfer.route) {
-        "lan" -> stringResource(R.string.route_lan)
-        "cloud" -> stringResource(R.string.route_cloud)
-        else -> transfer.route
-    }
+    val routeText = if (shouldShowTransferRoute(transfer.route, transfer.status)) transferRouteLabel(transfer.route) else null
     val deviceText = deviceName?.takeIf { it.isNotBlank() } ?: transfer.deviceId
 
     ModalBottomSheet(
@@ -962,7 +1058,7 @@ private fun TransferDetailSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = transfer.fileName.ifBlank { stringResource(R.string.unnamed_file) },
+                text = transfer.displayTitle(LocalContext.current.resources),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
@@ -1020,7 +1116,7 @@ private fun TransferDetailSheet(
                 )
             }
             TransferDetailRow(stringResource(R.string.transfer_detail_direction), directionText)
-            TransferDetailRow(stringResource(R.string.transfer_detail_route), routeText)
+            if (routeText != null) TransferDetailRow(stringResource(R.string.transfer_detail_route), routeText)
             TransferDetailRow(stringResource(R.string.transfer_detail_device), deviceText)
         }
     }
@@ -1050,6 +1146,16 @@ private fun TransferDetailRow(
         Text(text = value, style = MaterialTheme.typography.bodyMedium)
     }
 }
+
+@Composable
+private fun transferRouteLabel(route: String): String =
+    when (route) {
+        "lan" -> stringResource(R.string.route_lan)
+        "cloud" -> stringResource(R.string.route_cloud)
+        "tunnel" -> stringResource(R.string.route_tunnel)
+        "pending" -> stringResource(R.string.route_pending)
+        else -> stringResource(R.string.route_unknown)
+    }
 
 @Composable
 private fun statusLabel(status: String): String =

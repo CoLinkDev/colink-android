@@ -2,6 +2,7 @@ package com.colink.android.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.FileDownload
@@ -84,17 +86,23 @@ import com.colink.android.ui.components.CoLinkTextField
 import com.colink.android.ui.components.ContentGroup
 import com.colink.android.ui.components.ContentGroupSpacing
 import com.colink.android.ui.components.ScreenColumn
+import com.colink.android.ui.developer.DeveloperModeUnlockTracker
+import com.colink.android.ui.developer.UnlockTapResult
 import com.colink.android.util.CoLinkLog
 import com.colink.android.util.normalizeServerUrl
 
 @Composable
 fun SettingsScreen(
+    onOpenDeveloper: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val developerModeEnabled by viewModel.developerModeEnabled.collectAsStateWithLifecycle()
+    val unlockTracker = remember { DeveloperModeUnlockTracker() }
+    var currentToast by remember { mutableStateOf<Toast?>(null) }
     var language by rememberSaveable { mutableStateOf("system") }
     var showServerUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguagePickerDialog by rememberSaveable { mutableStateOf(false) }
@@ -127,7 +135,8 @@ fun SettingsScreen(
 
     LaunchedEffect(uiState.message) {
         val message = uiState.message ?: return@LaunchedEffect
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        currentToast?.cancel()
+        currentToast = Toast.makeText(context, message, Toast.LENGTH_SHORT).also { it.show() }
         viewModel.clearMessage()
     }
 
@@ -232,7 +241,34 @@ fun SettingsScreen(
                     icon = Icons.Default.Info,
                     title = stringResource(R.string.settings_version),
                     subtitle = BuildConfig.VERSION_NAME,
+                    onClick = if (developerModeEnabled) null else {
+                        {
+                            when (val result = unlockTracker.tap(SystemClock.elapsedRealtime())) {
+                                UnlockTapResult.None -> Unit
+                                is UnlockTapResult.Countdown -> {
+                                    viewModel.showDeveloperUnlockCountdown(result.remaining)
+                                }
+                                UnlockTapResult.Enabled -> viewModel.enableDeveloperMode()
+                            }
+                        }
+                    },
                 )
+                if (developerModeEnabled) {
+                    SettingsGroupSeparator()
+                    SettingsItem(
+                        icon = Icons.Default.Code,
+                        title = stringResource(R.string.developer_title),
+                        subtitle = stringResource(R.string.developer_settings_description),
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        onClick = onOpenDeveloper,
+                    )
+                }
                 SettingsGroupSeparator()
                 SettingsItem(
                     icon = Icons.Default.Refresh,

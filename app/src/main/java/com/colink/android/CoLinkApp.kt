@@ -5,6 +5,8 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.colink.android.data.local.diagnostics.DiagnosticLogStore
 import com.colink.android.sync.NotesSyncWorker
+import com.colink.android.util.AndroidCoLinkLogBackend
+import com.colink.android.util.CoLinkLog
 import dagger.hilt.android.HiltAndroidApp
 import java.io.File
 import javax.inject.Inject
@@ -21,6 +23,7 @@ class CoLinkApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        CoLinkLog.installBackend(AndroidCoLinkLogBackend)
         File(cacheDir, "updates").deleteRecursively()
         diagnosticLogStore.initialize()
         NotesSyncWorker.schedule(this)

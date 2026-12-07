@@ -19,6 +19,7 @@ import com.colink.android.R
 import com.colink.android.domain.model.LanPairingRequest
 import com.colink.android.network.message.PushNotificationPayload
 import com.colink.android.notification.ACTION_FILE_TRANSFER_ACCEPT
+import com.colink.android.notification.ACTION_FILE_TRANSFER_CANCEL
 import com.colink.android.notification.ACTION_FILE_TRANSFER_REJECT
 import com.colink.android.notification.ACTION_LAN_PAIRING_ACCEPT
 import com.colink.android.notification.ACTION_LAN_PAIRING_REJECT
@@ -208,6 +209,51 @@ class CoLinkNotifier @Inject constructor(
         NotificationManagerCompat.from(context).cancel(fileOfferNotificationId(sessionId))
     }
 
+    suspend fun notifyFileTransferProgress(
+        sessionId: String,
+        fileName: String,
+        transferredBytes: Long,
+        totalBytes: Long,
+        deviceId: String,
+    ) {
+        ensureEventChannel()
+        if (!canNotify("file transfer progress")) return
+        val progress = if (totalBytes <= 0) 0 else
+            ((transferredBytes.coerceIn(0, totalBytes) * 100) / totalBytes).toInt()
+        val localizedContext = LocaleHelper.localized(context)
+        val notificationId = fileTransferProgressNotificationId(sessionId)
+        val cancelIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId,
+            Intent(context, com.colink.android.service.FileTransferActionReceiver::class.java).apply {
+                action = ACTION_FILE_TRANSFER_CANCEL
+                putExtra(EXTRA_FILE_SESSION_ID, sessionId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, EVENT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setContentTitle(fileName)
+            .setContentText(localizedContext.getString(R.string.notification_file_transfer_progress, progress))
+            .setContentIntent(mainActivityIntent(deviceId))
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(100, progress, totalBytes <= 0)
+            .addAction(
+                android.R.drawable.ic_delete,
+                localizedContext.getString(R.string.cancel_btn),
+                cancelIntent,
+            )
+            .build()
+        NotificationManagerCompat.from(context).notify(notificationId, notification)
+    }
+
+    fun cancelFileTransferProgress(sessionId: String) {
+        NotificationManagerCompat.from(context).cancel(fileTransferProgressNotificationId(sessionId))
+    }
+
     suspend fun notifyLanPairingRequest(request: LanPairingRequest) {
         val localizedContext = LocaleHelper.localized(context)
         ensureEventChannel()
@@ -333,7 +379,10 @@ class CoLinkNotifier @Inject constructor(
     }
 
     private fun fileOfferNotificationId(sessionId: String): Int =
-        FILE_OFFER_NOTIFICATION_ID_BASE + (sessionId.hashCode() and 0x7fffffff)
+        FILE_OFFER_NOTIFICATION_ID_BASE + (sessionId.hashCode() and 0x0fffffff)
+
+    private fun fileTransferProgressNotificationId(sessionId: String): Int =
+        FILE_PROGRESS_NOTIFICATION_ID_BASE + (sessionId.hashCode() and FILE_PROGRESS_NOTIFICATION_ID_MASK)
 
     private fun pushNotificationId(id: String): Int =
         PUSH_NOTIFICATION_ID_BASE + (id.hashCode() and PUSH_NOTIFICATION_ID_MASK)
@@ -343,6 +392,8 @@ class CoLinkNotifier @Inject constructor(
 
     companion object {
         private const val FILE_OFFER_NOTIFICATION_ID_BASE = 3000
+        private const val FILE_PROGRESS_NOTIFICATION_ID_BASE = 300_000_000
+        private const val FILE_PROGRESS_NOTIFICATION_ID_MASK = 0x07ffffff
         private const val PUSH_NOTIFICATION_ID_BASE = 500_000_000
         private const val PUSH_NOTIFICATION_ID_MASK = 0x1fffffff
     }

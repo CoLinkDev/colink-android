@@ -53,7 +53,7 @@ fun AppUpdateDialog(
 ) {
     val current = update ?: return
     val asset = current.assets.singleOrNull()
-    val required = asset != null && !BuildConfig.DEBUG && isBreakingVersionUpdate(BuildConfig.VERSION_NAME, current.version)
+    val required = asset != null && !BuildConfig.DEV_BUILD && isBreakingVersionUpdate(BuildConfig.VERSION_NAME, current.version)
     val downloading = downloadState as? UpdateDownloadState.Downloading
     val downloadingInProgress = downloading != null
     val installing = downloadState is UpdateDownloadState.Installing
