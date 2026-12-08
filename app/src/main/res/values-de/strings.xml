@@ -817,4 +817,8 @@
     <string name="err_transfer_route_unsupported">Dieser Übertragungsweg wird nicht unterstützt.</string>
     <string name="err_transfer_source_changed">Eine Quelldatei wurde während der Übertragung geändert.</string>
     <string name="err_transfer_write_failed">Die empfangenen Elemente konnten nicht gespeichert werden.</string>
+    <string name="remember_password">Passwort speichern</string>
+    <string name="switch_server_title">Server wechseln?</string>
+    <string name="switch_server_message">Beim Serverwechsel wirst du abgemeldet und die aktuelle Cloud-Verbindung wird getrennt.</string>
+    <string name="switch_server_confirm">Server wechseln</string>
 </resources>

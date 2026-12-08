@@ -12,6 +12,11 @@ import com.colink.android.data.remote.dto.requireData
 import com.colink.android.domain.model.Session
 import com.colink.android.domain.repository.AuthRepository
 import com.colink.android.domain.repository.DeviceRepository
+import com.colink.android.util.normalizeServerUrl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -33,6 +38,7 @@ class AuthRepositoryImpl @Inject constructor(
     private val deviceRepository: DeviceRepository,
     private val notesScopeManager: NotesScopeManager,
 ) : AuthRepository {
+    private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshMutex = Mutex()
     private val sessionMutex = Mutex()
 
@@ -61,34 +67,52 @@ class AuthRepositoryImpl @Inject constructor(
             )
         }
 
-    override suspend fun login(identifier: String, password: String): Result<Unit> =
+    override suspend fun login(serverUrl: String, identifier: String, password: String): Result<Unit> =
         runCatching {
+            val targetServerUrl = requireNotNull(normalizeServerUrl(serverUrl)) { "invalid server URL" }
             val response = authApi
                 .login(
-                    url = apiEndpoint(settingsDataStore.currentSettings().serverUrl, "/api/v1/auth/login"),
+                    url = apiEndpoint(targetServerUrl, "/api/v1/auth/login"),
                     request = LoginRequestDto(identifier.trim(), password),
                 )
                 .requireData()
-            saveSessionAndPrepareDevice(response.userId, response.token, response.refreshToken, response.expiresIn)
+            saveSessionAndPrepareDevice(targetServerUrl, response.userId, response.token, response.refreshToken, response.expiresIn)
         }
 
     override suspend fun register(email: String, username: String, password: String): Result<Unit> =
+        register(settingsDataStore.currentSettings().serverUrl, email, username, password)
+
+    override suspend fun register(serverUrl: String, email: String, username: String, password: String): Result<Unit> =
         runCatching {
+            val targetServerUrl = requireNotNull(normalizeServerUrl(serverUrl)) { "invalid server URL" }
             val response = authApi
                 .register(
-                    url = apiEndpoint(settingsDataStore.currentSettings().serverUrl, "/api/v1/auth/register"),
+                    url = apiEndpoint(targetServerUrl, "/api/v1/auth/register"),
                     request = RegisterRequestDto(email.trim(), username.trim(), password),
                 )
                 .requireData()
-            saveSessionAndPrepareDevice(response.userId, response.token, response.refreshToken, response.expiresIn)
+            saveSessionAndPrepareDevice(targetServerUrl, response.userId, response.token, response.refreshToken, response.expiresIn)
         }
+
+    override suspend fun switchServer(serverUrl: String): Result<Unit> = runCatching {
+        val targetServerUrl = requireNotNull(normalizeServerUrl(serverUrl)) { "invalid server URL" }
+        val oldServerUrl = settingsDataStore.currentSettings().serverUrl
+        if (normalizeServerUrl(oldServerUrl) == targetServerUrl) return@runCatching
+        val previousSession = settingsDataStore.currentSession()
+        clearCloudSession()
+        settingsDataStore.saveServerUrl(targetServerUrl)
+        if (previousSession != null) {
+            // Revocation uses the captured old origin and never blocks a local server change.
+            repositoryScope.launch { revokeSessionBestEffort(previousSession, oldServerUrl) }
+        }
+    }
 
     override suspend fun logout(): Result<Unit> =
         runCatching {
+            val serverUrl = settingsDataStore.currentSettings().serverUrl
             val session = sessionMutex.withLock {
                 val current = settingsDataStore.currentSession()
                 if (current != null) {
-                    val serverUrl = settingsDataStore.currentSettings().serverUrl
                     notesScopeManager.releaseAccount(serverUrl, current.userId)
                     settingsDataStore.clearSession()
                 }
@@ -96,7 +120,7 @@ class AuthRepositoryImpl @Inject constructor(
             }
             deviceRepository.clearCloudTrust().getOrThrow()
             if (session != null) {
-                revokeSessionBestEffort(session)
+                revokeSessionBestEffort(session, serverUrl)
             }
         }
 
@@ -141,6 +165,7 @@ class AuthRepositoryImpl @Inject constructor(
         }
 
     private suspend fun saveSessionAndPrepareDevice(
+        targetServerUrl: String,
         userId: String,
         token: String,
         refreshToken: String,
@@ -155,13 +180,15 @@ class AuthRepositoryImpl @Inject constructor(
             accessTokenRefreshAt = timing.refreshAt,
         )
         val profile = authApi.getProfile(
-            url = apiEndpoint(settingsDataStore.currentSettings().serverUrl, "/api/v1/me"),
+            url = apiEndpoint(targetServerUrl, "/api/v1/me"),
             authorization = bearer(initialSession.accessToken),
         ).requireData()
         val session = initialSession.copy(username = profile.username, email = profile.email)
-        deviceRepository.ensureDeviceIdentity(session).getOrThrow()
-        settingsDataStore.saveSession(session)
-        deviceRepository.syncDevices(session).getOrThrow()
+        deviceRepository.ensureDeviceIdentity(session, targetServerUrl).getOrThrow()
+        deviceRepository.syncDevices(session, targetServerUrl).getOrThrow()
+        sessionMutex.withLock {
+            settingsDataStore.saveSession(session, targetServerUrl)
+        }
     }
 
     private suspend fun clearCloudSession() {
@@ -189,11 +216,11 @@ class AuthRepositoryImpl @Inject constructor(
             current.userId == expected.userId && current.refreshToken == expected.refreshToken
         } == true
 
-    private suspend fun revokeSessionBestEffort(session: Session) {
+    private suspend fun revokeSessionBestEffort(session: Session, serverUrl: String) {
         withTimeoutOrNull(REMOTE_LOGOUT_TIMEOUT_MILLIS) {
             try {
                 authApi.logout(
-                    url = apiEndpoint(settingsDataStore.currentSettings().serverUrl, "/api/v1/auth/logout"),
+                    url = apiEndpoint(serverUrl, "/api/v1/auth/logout"),
                     authorization = bearer(session.accessToken),
                     request = LogoutRequestDto(session.refreshToken),
                 )

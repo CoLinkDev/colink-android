@@ -38,26 +38,37 @@ class AuthViewModel @Inject constructor(
             AppSettings(serverUrl = ""),
         )
 
-    fun login(serverUrl: String, identifier: String, password: String) {
-        submit(serverUrl) { authRepository.login(identifier, password) }
+    suspend fun savedCredential(serverUrl: String) = settingsDataStore.savedCredential(serverUrl)
+
+    fun login(serverUrl: String, identifier: String, password: String, rememberPassword: Boolean) {
+        submit {
+            authRepository.login(serverUrl, identifier, password).onSuccess {
+                settingsDataStore.saveCredential(serverUrl, identifier, password, rememberPassword)
+            }
+        }
     }
 
     fun register(serverUrl: String, email: String, username: String, password: String) {
-        submit(serverUrl) { authRepository.register(email, username, password) }
+        submit { authRepository.register(serverUrl, email, username, password) }
     }
 
-    private fun submit(serverUrl: String, block: suspend () -> Result<Unit>) {
+    private fun submit(block: suspend () -> Result<Unit>) {
+        if (_uiState.value.loading) return
+        _uiState.value = AuthUiState(loading = true)
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.value = AuthUiState(loading = true)
-            settingsDataStore.saveServerUrl(serverUrl)
-            val result = block()
+            val result = try {
+                block()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                Result.failure(error)
+            }
+            if (result.isSuccess) {
+                connectionManager.startCloud()
+            }
             _uiState.value = AuthUiState(
                 error = result.exceptionOrNull()?.message,
                 authenticated = result.isSuccess,
             )
-            if (result.isSuccess) {
-                connectionManager.startCloud()
-            }
         }
     }
 

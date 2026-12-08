@@ -815,4 +815,8 @@
     <string name="err_transfer_route_unsupported">지원하지 않는 전송 경로입니다.</string>
     <string name="err_transfer_source_changed">전송 중 원본 파일이 변경되었습니다.</string>
     <string name="err_transfer_write_failed">받은 항목을 저장할 수 없습니다.</string>
+    <string name="remember_password">비밀번호 저장</string>
+    <string name="switch_server_title">서버를 변경할까요?</string>
+    <string name="switch_server_message">서버를 변경하면 현재 계정에서 로그아웃되고 현재 클라우드 연결이 끊어집니다.</string>
+    <string name="switch_server_confirm">서버 변경</string>
 </resources>

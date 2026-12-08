@@ -821,4 +821,8 @@
     <string name="err_transfer_route_unsupported">Этот маршрут передачи не поддерживается.</string>
     <string name="err_transfer_source_changed">Исходный файл изменился во время передачи.</string>
     <string name="err_transfer_write_failed">Не удалось сохранить полученные элементы.</string>
+    <string name="remember_password">Запомнить пароль</string>
+    <string name="switch_server_title">Сменить сервер?</string>
+    <string name="switch_server_message">При смене сервера будет выполнен выход из текущего аккаунта и разорвано подключение к облаку.</string>
+    <string name="switch_server_confirm">Сменить сервер</string>
 </resources>

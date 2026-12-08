@@ -2,6 +2,11 @@ package com.colink.android.data.repository
 
 import com.colink.android.data.local.datastore.SettingsDataStore
 import com.colink.android.data.remote.api.AuthApi
+import com.colink.android.data.remote.dto.AuthResponseDto
+import com.colink.android.domain.model.DeviceIdentity
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import com.colink.android.data.remote.dto.ApiEnvelope
 import com.colink.android.data.remote.dto.RefreshResponseDto
 import com.colink.android.data.remote.dto.UserProfileDto
@@ -167,6 +172,115 @@ class AuthRepositoryImplTest {
         assertTrue(refresh.await().isSuccess)
         assertNull(storedSession)
         coVerify(exactly = 0) { settingsDataStore.saveSession(any()) }
+    }
+
+    @Test
+    fun loginUsesTargetForEveryRequestAndCommitsOnlyAfterDeviceSync() = runTest {
+        prepareLogin()
+        val syncComplete = CompletableDeferred<Unit>()
+        coEvery { deviceRepository.syncDevices(any(), "https://new.test") } coAnswers {
+            syncComplete.await()
+            Result.success(emptyList())
+        }
+        val repository = AuthRepositoryImpl(authApi, settingsDataStore, deviceRepository, notesScopeManager)
+        val login = async { repository.login(" HTTPS://NEW.TEST/// ", "alice", "password") }
+        testScheduler.runCurrent()
+        coVerify(exactly = 0) { settingsDataStore.saveSession(any(), any()) }
+        coVerify(exactly = 0) { settingsDataStore.saveServerUrl(any()) }
+        syncComplete.complete(Unit)
+        assertTrue(login.await().isSuccess)
+        coVerifyOrder {
+            authApi.login("https://new.test/api/v1/auth/login", any())
+            authApi.getProfile("https://new.test/api/v1/me", any())
+            deviceRepository.ensureDeviceIdentity(any(), "https://new.test")
+            deviceRepository.syncDevices(any(), "https://new.test")
+            settingsDataStore.saveSession(any(), "https://new.test")
+        }
+    }
+
+    @Test
+    fun failedLoginDoesNotOverwriteServerSessionOrCredentials() = runTest {
+        prepareLogin()
+        coEvery { authApi.login(any(), any()) } throws IllegalStateException("login failed")
+        val repository = AuthRepositoryImpl(authApi, settingsDataStore, deviceRepository, notesScopeManager)
+        assertTrue(repository.login("https://new.test", "alice", "password").isFailure)
+        verifyNoLoginCommit()
+    }
+
+    @Test
+    fun failedDeviceRegistrationDoesNotOverwriteServerSessionOrCredentials() = runTest {
+        prepareLogin()
+        coEvery { deviceRepository.ensureDeviceIdentity(any(), any()) } returns Result.failure(IllegalStateException("device limit"))
+        val repository = AuthRepositoryImpl(authApi, settingsDataStore, deviceRepository, notesScopeManager)
+        assertTrue(repository.login("https://new.test", "alice", "password").isFailure)
+        verifyNoLoginCommit()
+        coVerify(exactly = 0) { deviceRepository.syncDevices(any(), any()) }
+    }
+
+    @Test
+    fun failedDeviceSyncDoesNotOverwriteServerSessionOrCredentials() = runTest {
+        prepareLogin()
+        coEvery { deviceRepository.syncDevices(any(), any()) } returns Result.failure(IllegalStateException("sync failed"))
+        val repository = AuthRepositoryImpl(authApi, settingsDataStore, deviceRepository, notesScopeManager)
+        assertTrue(repository.login("https://new.test", "alice", "password").isFailure)
+        verifyNoLoginCommit()
+    }
+
+    @Test
+    fun serverSwitchReleasesOldNotesAndTrustBeforeSavingWithoutWaitingForRemoteLogout() = runTest {
+        var storedSession: Session? = expiringSession()
+        var serverUrl = "https://old.test"
+        every { settingsDataStore.session } returns MutableStateFlow(storedSession)
+        coEvery { settingsDataStore.currentSession() } answers { storedSession }
+        coEvery { settingsDataStore.currentSettings() } answers { AppSettings(serverUrl) }
+        coEvery { settingsDataStore.clearSession() } coAnswers { storedSession = null }
+        coEvery { settingsDataStore.saveServerUrl(any()) } coAnswers { serverUrl = firstArg() }
+        coEvery { deviceRepository.clearCloudTrust() } returns Result.success(Unit)
+        val logoutStarted = CompletableDeferred<String>()
+        val logoutRelease = CompletableDeferred<Unit>()
+        coEvery { authApi.logout(any(), any(), any()) } coAnswers {
+            logoutStarted.complete(firstArg())
+            logoutRelease.await()
+            ApiEnvelope(code = 0, data = JsonNull, message = "ok")
+        }
+        val repository = AuthRepositoryImpl(authApi, settingsDataStore, deviceRepository, notesScopeManager)
+        try {
+            repository.switchServer("HTTPS://NEW.TEST/").getOrThrow()
+            assertNull(storedSession)
+            assertEquals("https://new.test", serverUrl)
+            val logoutUrl = withContext(Dispatchers.Default) {
+                withTimeout(5_000) { logoutStarted.await() }
+            }
+            assertEquals("https://old.test/api/v1/auth/logout", logoutUrl)
+            coVerifyOrder {
+                notesScopeManager.releaseAccount("https://old.test", "user-1")
+                settingsDataStore.clearSession()
+                deviceRepository.clearCloudTrust()
+                settingsDataStore.saveServerUrl("https://new.test")
+            }
+        } finally {
+            logoutRelease.complete(Unit)
+        }
+    }
+
+    private fun prepareLogin() {
+        every { settingsDataStore.session } returns MutableStateFlow(null)
+        coEvery { settingsDataStore.currentSettings() } returns AppSettings("https://old.test")
+        coEvery { authApi.login(any(), any()) } returns ApiEnvelope(
+            code = 0, data = AuthResponseDto("user-1", "access", "refresh", 3600), message = "ok",
+        )
+        coEvery { authApi.getProfile(any(), any()) } returns ApiEnvelope(
+            code = 0, data = UserProfileDto("user-1", "alice", "alice@example.test"), message = "ok",
+        )
+        coEvery { deviceRepository.ensureDeviceIdentity(any(), any()) } returns Result.success(mockk<DeviceIdentity>())
+        coEvery { deviceRepository.syncDevices(any(), any()) } returns Result.success(emptyList())
+        coEvery { settingsDataStore.saveSession(any(), any()) } returns Unit
+    }
+
+    private fun verifyNoLoginCommit() {
+        coVerify(exactly = 0) { settingsDataStore.saveServerUrl(any()) }
+        coVerify(exactly = 0) { settingsDataStore.saveSession(any(), any()) }
+        coVerify(exactly = 0) { settingsDataStore.saveCredential(any(), any(), any(), any()) }
     }
 
     private fun expiringSession(): Session = Session(

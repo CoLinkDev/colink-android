@@ -12,9 +12,13 @@ interface DeviceRepository {
 
     suspend fun ensureDeviceIdentity(session: Session): Result<DeviceIdentity>
 
+    suspend fun ensureDeviceIdentity(session: Session, serverUrl: String): Result<DeviceIdentity>
+
     suspend fun localDeviceIdentity(): DeviceIdentity?
 
     suspend fun syncDevices(session: Session): Result<List<Device>>
+
+    suspend fun syncDevices(session: Session, serverUrl: String): Result<List<Device>>
 
     suspend fun syncPendingDeviceKey(session: Session): Result<Unit>
 

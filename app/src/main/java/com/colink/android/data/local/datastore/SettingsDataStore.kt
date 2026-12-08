@@ -1,6 +1,14 @@
 package com.colink.android.data.local.datastore
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import com.colink.android.crypto.AndroidKeyStoreCredentialCipher
+import com.colink.android.crypto.CredentialCipher
+import com.colink.android.util.normalizeServerUrl
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -21,15 +29,20 @@ import kotlinx.coroutines.flow.map
 private val Context.coLinkDataStore by preferencesDataStore(name = "colink")
 
 @Singleton
-class SettingsDataStore @Inject constructor(
-    @ApplicationContext context: Context,
+class SettingsDataStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val credentialCipher: CredentialCipher,
 ) {
-    private val dataStore = context.coLinkDataStore
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        credentialCipher: AndroidKeyStoreCredentialCipher = AndroidKeyStoreCredentialCipher(),
+    ) : this(context.coLinkDataStore, credentialCipher)
 
     val settings: Flow<AppSettings> =
         dataStore.data.map { preferences ->
             AppSettings(
-                serverUrl = preferences[SERVER_URL] ?: BuildConfig.SERVER_BASE_URL,
+                serverUrl = preferences[SERVER_URL]?.let(::normalizeServerUrl)
+                    ?: normalizeServerUrl(BuildConfig.SERVER_BASE_URL) ?: BuildConfig.SERVER_BASE_URL,
                 autoStartOnBoot = preferences[AUTO_START_ON_BOOT] ?: false,
                 deviceName = preferences[SETTINGS_DEVICE_NAME] ?: "",
                 language = preferences[LANGUAGE] ?: "system",
@@ -118,7 +131,7 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun saveSettings(settings: AppSettings) {
         dataStore.edit { preferences ->
-            preferences[SERVER_URL] = normalizeServerUrl(settings.serverUrl)
+            preferences[SERVER_URL] = requireNotNull(normalizeServerUrl(settings.serverUrl)) { "invalid server URL" }
             preferences[AUTO_START_ON_BOOT] = settings.autoStartOnBoot
             preferences[SETTINGS_DEVICE_NAME] = settings.deviceName.trim()
             preferences[LANGUAGE] = settings.language
@@ -128,9 +141,56 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun saveServerUrl(serverUrl: String) {
         dataStore.edit { preferences ->
-            preferences[SERVER_URL] = normalizeServerUrl(serverUrl)
+            preferences[SERVER_URL] = requireNotNull(normalizeServerUrl(serverUrl)) { "invalid server URL" }
         }
     }
+
+    suspend fun savedCredential(serverUrl: String): SavedCredential? {
+        val normalizedUrl = requireNotNull(normalizeServerUrl(serverUrl)) { "invalid server URL" }
+        var credential: SavedCredential? = null
+        // Read and discard an invalid ciphertext in the same transaction, so a concurrent save is not erased.
+        dataStore.edit { preferences ->
+            val records = decodeCredentials(preferences[SAVED_CREDENTIALS])
+            val record = records[normalizedUrl] ?: return@edit
+            val password = if (record.rememberPassword && record.encryptedPassword != null) {
+                try {
+                    credentialCipher.decrypt(normalizedUrl, record.encryptedPassword)
+                } catch (_: Exception) {
+                    null
+                }
+            } else null
+            val remember = record.rememberPassword && password != null
+            if (password == null && (record.encryptedPassword != null || record.rememberPassword)) {
+                preferences[SAVED_CREDENTIALS] = Json.encodeToString(
+                    records + (normalizedUrl to record.copy(encryptedPassword = null, rememberPassword = false)),
+                )
+            }
+            credential = SavedCredential(record.identifier, password, remember)
+        }
+        return credential
+    }
+
+    suspend fun saveCredential(serverUrl: String, identifier: String, password: String, rememberPassword: Boolean) {
+        val normalizedUrl = requireNotNull(normalizeServerUrl(serverUrl)) { "invalid server URL" }
+        // A temporarily unavailable Keystore must not turn a successful login into a failure.
+        val encrypted = if (rememberPassword) {
+            try {
+                credentialCipher.encrypt(normalizedUrl, password)
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        val record = SavedCredentialRecord(identifier.trim(), encrypted, rememberPassword && encrypted != null)
+        dataStore.edit { preferences ->
+            preferences[SAVED_CREDENTIALS] = Json.encodeToString(
+                decodeCredentials(preferences[SAVED_CREDENTIALS]) + (normalizedUrl to record),
+            )
+        }
+    }
+
+    private fun decodeCredentials(value: String?): Map<String, SavedCredentialRecord> =
+        value?.let { runCatching { Json.decodeFromString<Map<String, SavedCredentialRecord>>(it) }.getOrNull() }
+            ?: emptyMap()
 
     suspend fun completeOnboarding() {
         dataStore.edit { preferences ->
@@ -166,8 +226,10 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
-    suspend fun saveSession(session: Session) {
+    suspend fun saveSession(session: Session, serverUrl: String? = null) {
+        val normalizedUrl = serverUrl?.let { requireNotNull(normalizeServerUrl(it)) { "invalid server URL" } }
         dataStore.edit { preferences ->
+            normalizedUrl?.let { preferences[SERVER_URL] = it }
             preferences[SESSION_USER_ID] = session.userId
             preferences[SESSION_ACCESS_TOKEN] = session.accessToken
             preferences[SESSION_REFRESH_TOKEN] = session.refreshToken
@@ -217,6 +279,7 @@ class SettingsDataStore @Inject constructor(
     }
 
     companion object {
+        private val SAVED_CREDENTIALS = stringPreferencesKey("saved_credentials")
         private val AUTO_START_ON_BOOT = booleanPreferencesKey("auto_start_on_boot")
         private val DEVICE_ID = stringPreferencesKey("device_id")
         private val DEVICE_CLOUD_KEY_SYNC_PENDING = booleanPreferencesKey("device_cloud_key_sync_pending")
@@ -243,18 +306,17 @@ class SettingsDataStore @Inject constructor(
         private val RECENT_WAKE_ON_LAN_MACS = stringPreferencesKey("recent_wake_on_lan_macs")
         private const val RECENT_WAKE_ON_LAN_MACS_SEPARATOR = ","
 
-        private fun normalizeServerUrl(serverUrl: String): String {
-            val trimmed = serverUrl.trim().trimEnd('/').ifBlank {
-                return BuildConfig.SERVER_BASE_URL
-            }
-            return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-                trimmed
-            } else {
-                "http://$trimmed"
-            }
-        }
     }
 }
+
+data class SavedCredential(val identifier: String, val password: String?, val rememberPassword: Boolean)
+
+@Serializable
+private data class SavedCredentialRecord(
+    val identifier: String,
+    val encryptedPassword: String?,
+    val rememberPassword: Boolean,
+)
 
 internal fun normalizeWakeOnLanMac(value: String): String? {
     val normalized = value.trim().replace('-', ':').uppercase(Locale.ROOT)

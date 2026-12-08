@@ -10,6 +10,9 @@ import com.colink.android.data.local.db.entity.DeviceEntity
 import com.colink.android.data.remote.api.DeviceApi
 import com.colink.android.data.remote.dto.ApiEnvelope
 import com.colink.android.data.remote.dto.DeviceDto
+import com.colink.android.data.remote.dto.DeviceRegisterResponseDto
+import com.colink.android.domain.model.DeviceIdentity
+import io.mockk.coVerify
 import com.colink.android.data.remote.dto.DeviceListResponseDto
 import com.colink.android.domain.model.AppSettings
 import com.colink.android.domain.model.Session
@@ -95,6 +98,39 @@ class DeviceRepositoryImplTest {
         second.await().getOrThrow()
 
         assertEquals("Second", persisted.single().name)
+        } finally {
+            unmockkStatic(Log::class)
+        }
+    }
+
+    @Test
+    fun loginDevicePreparationUsesExplicitServerWithoutReadingSavedServer() = runTest {
+        mockkStatic(Log::class)
+        every { Log.i(any(), any()) } returns 0
+        try {
+            val identity = DeviceIdentity(null, "local-device", "Phone", "android", "public", "private")
+            every { deviceDao.observeDevices() } returns MutableStateFlow(emptyList())
+            coEvery { deviceDao.getDevices() } returns emptyList()
+            coEvery { deviceDao.replaceAll(any()) } returns Unit
+            coEvery { trustedPeerKeyDao.getAll() } returns emptyList()
+            coEvery { settingsDataStore.currentDeviceIdentity() } returns identity
+            coEvery { settingsDataStore.saveDeviceIdentity(any()) } returns Unit
+            coEvery { deviceApi.registerDevice(any(), any(), any()) } returns ApiEnvelope(
+                code = 0, data = DeviceRegisterResponseDto("local-device"), message = "ok",
+            )
+            coEvery { deviceApi.listDevices(any(), any()) } returns ApiEnvelope(
+                code = 0, data = DeviceListResponseDto(emptyList()), message = "ok",
+            )
+            val repository = DeviceRepositoryImpl(
+                deviceApi, settingsDataStore, deviceDao, trustedPeerKeyDao, keyManager,
+                deviceNameProvider, LanRuntimeState(), CloudRuntimeState(),
+            )
+            val session = Session("user", "token", "refresh", 1000, 500)
+            repository.ensureDeviceIdentity(session, "https://new.test").getOrThrow()
+            repository.syncDevices(session, "https://new.test").getOrThrow()
+            coVerify { deviceApi.registerDevice("https://new.test/api/v1/devices", "Bearer token", any()) }
+            coVerify { deviceApi.listDevices("https://new.test/api/v1/devices", "Bearer token") }
+            coVerify(exactly = 0) { settingsDataStore.currentSettings() }
         } finally {
             unmockkStatic(Log::class)
         }

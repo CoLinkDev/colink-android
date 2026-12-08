@@ -516,6 +516,7 @@ class ConnectionManager @Inject constructor(
     private val _lanConnectionError = MutableStateFlow<String?>(null)
     private var connectionJob: Job? = null
     private val cloudRestartMutex = Mutex()
+    private val cloudStopped = AtomicBoolean(false)
     private var swimJob: Job? = null
     private var suspectJob: Job? = null
     private val incomingTransfers = ConcurrentHashMap<String, IncomingTransferState>()
@@ -630,13 +631,7 @@ class ConnectionManager @Inject constructor(
             }
             fileTransferRepository.failUnfinished("app restarted")
             lanLifecycle.startIfDesired()
-            if (settingsDataStore.currentSession() != null && connectionJob?.isActive != true) {
-                connectionJob = scope.launch { runCloudLoop() }
-            } else if (settingsDataStore.currentSession() == null) {
-                _cloudState.value = CloudConnectionState()
-                cloudBusinessVersions.clear()
-                CoLinkLog.d("Cloud", "cloud loop skipped because no session exists")
-            }
+            startCloudIfAllowed()
         }
     }
 
@@ -692,8 +687,13 @@ class ConnectionManager @Inject constructor(
 
     fun startCloud() {
         CoLinkLog.i("Cloud", "start cloud requested")
-        scope.launch {
-            if (settingsDataStore.currentSession() != null && connectionJob?.isActive != true) {
+        cloudStopped.set(false)
+        scope.launch { startCloudIfAllowed() }
+    }
+
+    private suspend fun startCloudIfAllowed() {
+        cloudRestartMutex.withLock {
+            if (!cloudStopped.get() && settingsDataStore.currentSession() != null && connectionJob?.isActive != true) {
                 connectionJob = scope.launch { runCloudLoop() }
             }
         }
@@ -701,6 +701,7 @@ class ConnectionManager @Inject constructor(
 
     fun stopCloud() {
         CoLinkLog.i("Cloud", "stop cloud requested")
+        cloudStopped.set(true)
         connectionJob?.cancel()
         connectionJob = null
         cloudWebSocketClient.close()
@@ -711,10 +712,26 @@ class ConnectionManager @Inject constructor(
         }
     }
 
+    suspend fun stopCloudAndJoin() {
+        cloudStopped.set(true)
+        cloudRestartMutex.withLock {
+            val job = connectionJob
+            connectionJob = null
+            job?.cancel()
+            cloudWebSocketClient.close()
+            job?.join()
+            // A ticket request already in flight may have opened a socket after the first close.
+            cloudWebSocketClient.close()
+            cloudBusinessVersions.clear()
+            _cloudState.value = CloudConnectionState()
+            deviceRepository.clearCloudPresence().getOrThrow()
+        }
+    }
+
     private fun restartCloudAfterNetworkChange(reason: String, reconnect: Boolean) {
         scope.launch {
             cloudRestartMutex.withLock {
-                if (!started.get()) {
+                if (!started.get() || cloudStopped.get()) {
                     return@withLock
                 }
                 connectionJob?.cancel()
@@ -734,11 +751,7 @@ class ConnectionManager @Inject constructor(
     fun applySettings() {
         CoLinkLog.i("Settings", "applying settings")
         lanLifecycle.startIfDesired()
-        scope.launch {
-            if (settingsDataStore.currentSession() != null && connectionJob?.isActive != true) {
-                connectionJob = scope.launch { runCloudLoop() }
-            }
-        }
+        scope.launch { startCloudIfAllowed() }
     }
 
     suspend fun sendMusicAlive(targetDeviceId: String): Result<Unit> =

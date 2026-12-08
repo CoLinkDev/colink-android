@@ -815,4 +815,8 @@
     <string name="err_transfer_route_unsupported">不支持此传输路由。</string>
     <string name="err_transfer_source_changed">源文件在传输期间发生变化。</string>
     <string name="err_transfer_write_failed">无法保存接收的项目。</string>
+    <string name="remember_password">记住密码</string>
+    <string name="switch_server_title">切换服务器？</string>
+    <string name="switch_server_message">切换服务器将退出当前账号并断开当前云端连接。</string>
+    <string name="switch_server_confirm">切换服务器</string>
 </resources>

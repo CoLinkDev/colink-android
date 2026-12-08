@@ -11,6 +11,8 @@ import com.colink.android.developer.DeveloperModeManager
 import com.colink.android.domain.model.AppUpdate
 import com.colink.android.domain.model.AppSettings
 import com.colink.android.domain.model.UpdateDownloadState
+import com.colink.android.domain.repository.AuthRepository
+import com.colink.android.domain.model.Session
 import com.colink.android.domain.repository.UpdateRepository
 import com.colink.android.network.ConnectionManager
 import com.colink.android.util.LocaleHelper
@@ -44,6 +46,7 @@ class SettingsViewModel @Inject constructor(
     private val diagnosticLogStore: DiagnosticLogStore,
     private val developerModeManager: DeveloperModeManager,
     private val updateRepository: UpdateRepository,
+    private val authRepository: AuthRepository,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings> =
         settingsDataStore.settings.stateIn(
@@ -51,6 +54,12 @@ class SettingsViewModel @Inject constructor(
             SharingStarted.WhileSubscribed(5_000),
             AppSettings(serverUrl = ""),
         )
+
+    val session: StateFlow<Session?> = authRepository.session.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        null,
+    )
 
     val developerModeEnabled: StateFlow<Boolean> =
         developerModeManager.enabled.stateIn(
@@ -71,16 +80,27 @@ class SettingsViewModel @Inject constructor(
             }
             return
         }
+        if (_uiState.value.saving) return
+        _uiState.update { it.copy(saving = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val current = settingsDataStore.currentSettings()
-            if (current.serverUrl != normalizedUrl) {
-                val updated = current.copy(serverUrl = normalizedUrl)
-                settingsDataStore.saveSettings(updated)
-                connectionManager.applySettings()
+            val result = runCatching {
+                val current = settingsDataStore.currentSettings()
+                if (normalizeServerUrl(current.serverUrl) != normalizedUrl) {
+                    if (settingsDataStore.currentSession() != null) {
+                        connectionManager.stopCloudAndJoin()
+                        authRepository.switchServer(normalizedUrl).getOrThrow()
+                    } else {
+                        settingsDataStore.saveServerUrl(normalizedUrl)
+                    }
+                    connectionManager.applySettings()
+                }
             }
             val localizedContext = LocaleHelper.localized(context)
             _uiState.update {
-                it.copy(message = localizedContext.getString(R.string.settings_saved))
+                it.copy(
+                    saving = false,
+                    message = result.exceptionOrNull()?.message ?: localizedContext.getString(R.string.settings_saved),
+                )
             }
         }
     }

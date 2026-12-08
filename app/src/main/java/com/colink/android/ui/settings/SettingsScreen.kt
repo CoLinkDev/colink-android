@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -98,12 +99,14 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val session by viewModel.session.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val developerModeEnabled by viewModel.developerModeEnabled.collectAsStateWithLifecycle()
     val unlockTracker = remember { DeveloperModeUnlockTracker() }
     var currentToast by remember { mutableStateOf<Toast?>(null) }
     var language by rememberSaveable { mutableStateOf("system") }
+    var pendingServerUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var showServerUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguagePickerDialog by rememberSaveable { mutableStateOf(false) }
     var showDiagnosticExportDialog by rememberSaveable { mutableStateOf(false) }
@@ -152,8 +155,36 @@ fun SettingsScreen(
             initialServerUrl = settings.serverUrl,
             onDismiss = { showServerUrlDialog = false },
             onSave = {
-                viewModel.saveServerUrl(it)
+                val normalizedUrl = normalizeServerUrl(it)
+                if (session != null && normalizedUrl != normalizeServerUrl(settings.serverUrl)) {
+                    pendingServerUrl = normalizedUrl
+                } else {
+                    viewModel.saveServerUrl(it)
+                }
                 showServerUrlDialog = false
+            },
+        )
+    }
+    pendingServerUrl?.let { targetUrl ->
+        AlertDialog(
+            onDismissRequest = { pendingServerUrl = null },
+            icon = { Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text(stringResource(R.string.switch_server_title)) },
+            text = { Text(stringResource(R.string.switch_server_message)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingServerUrl = null
+                        viewModel.saveServerUrl(targetUrl)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text(stringResource(R.string.switch_server_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingServerUrl = null }) { Text(stringResource(R.string.cancel_btn)) }
             },
         )
     }
@@ -206,7 +237,7 @@ fun SettingsScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     },
-                    onClick = { showServerUrlDialog = true },
+                    onClick = { if (!uiState.saving) showServerUrlDialog = true },
                 )
             }
 

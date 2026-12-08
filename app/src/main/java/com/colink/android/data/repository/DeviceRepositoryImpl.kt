@@ -75,21 +75,27 @@ class DeviceRepositoryImpl @Inject constructor(
         }
 
     override suspend fun ensureDeviceIdentity(session: Session): Result<DeviceIdentity> =
+        ensureDeviceIdentity(session, settingsDataStore.currentSettings().serverUrl)
+
+    override suspend fun ensureDeviceIdentity(session: Session, serverUrl: String): Result<DeviceIdentity> =
         runCatching {
             val identity = ensureLocalDeviceIdentityRecord()
-            registerLocalDevice(session, identity)
+            registerLocalDevice(session, identity, serverUrl)
         }
 
     override suspend fun localDeviceIdentity(): DeviceIdentity? =
         settingsDataStore.currentDeviceIdentity()
 
     override suspend fun syncDevices(session: Session): Result<List<Device>> =
+        syncDevices(session, settingsDataStore.currentSettings().serverUrl)
+
+    override suspend fun syncDevices(session: Session, serverUrl: String): Result<List<Device>> =
         runCatching {
             deviceSyncMutex.withLock {
                 val requestStartedAtNanos = System.nanoTime()
                 val response = deviceApi
                     .listDevices(
-                        url = apiEndpoint(settingsDataStore.currentSettings().serverUrl, "/api/v1/devices"),
+                        url = apiEndpoint(serverUrl, "/api/v1/devices"),
                         authorization = bearer(session.accessToken),
                     )
                     .requireData()
@@ -279,7 +285,7 @@ class DeviceRepositoryImpl @Inject constructor(
 
             val session = settingsDataStore.currentSession()
             if (session != null && rotated.userId == session.userId) {
-                registerLocalDevice(session, rotated)
+                registerLocalDevice(session, rotated, settingsDataStore.currentSettings().serverUrl)
                 syncDevices(session).getOrThrow()
             } else {
                 listLocalDevices().getOrThrow()
@@ -297,6 +303,7 @@ class DeviceRepositoryImpl @Inject constructor(
 
     override suspend fun clearCloudTrust(): Result<Unit> =
         runCatching {
+            cloudRuntimeState.clear()
             trustedPeerKeyDao.clearCloudTrust()
             trustedPeerKeyDao.deleteUntrusted()
             deviceDao.clear()
@@ -330,12 +337,12 @@ class DeviceRepositoryImpl @Inject constructor(
     private suspend fun registerLocalDevice(
         session: Session,
         identity: DeviceIdentity,
+        serverUrl: String,
     ): DeviceIdentity {
-        val settings = settingsDataStore.currentSettings()
         val name = identity.name.ifBlank { deviceNameProvider.defaultDeviceName() }
         val response = deviceApi
             .registerDevice(
-                url = apiEndpoint(settings.serverUrl, "/api/v1/devices"),
+                url = apiEndpoint(serverUrl, "/api/v1/devices"),
                 authorization = bearer(session.accessToken),
                 request = DeviceRegisterRequestDto(
                     deviceId = identity.deviceId,

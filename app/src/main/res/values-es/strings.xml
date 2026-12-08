@@ -817,4 +817,8 @@
     <string name="err_transfer_route_unsupported">Esta ruta de transferencia no es compatible.</string>
     <string name="err_transfer_source_changed">Un archivo de origen cambió durante la transferencia.</string>
     <string name="err_transfer_write_failed">No se pudieron guardar los elementos recibidos.</string>
+    <string name="remember_password">Recordar contraseña</string>
+    <string name="switch_server_title">¿Cambiar de servidor?</string>
+    <string name="switch_server_message">Al cambiar de servidor se cerrará tu sesión y se desconectará la conexión actual con la nube.</string>
+    <string name="switch_server_confirm">Cambiar de servidor</string>
 </resources>

@@ -1,5 +1,13 @@
 package com.colink.android.ui.auth
 
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,13 +78,40 @@ private fun AuthContent(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     var serverUrl by rememberSaveable { mutableStateOf("") }
     var identifier by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var rememberPassword by rememberSaveable { mutableStateOf(true) }
+    var passwordAutofilled by remember { mutableStateOf(false) }
+    var identifierAutofilled by remember { mutableStateOf(false) }
+    var credentialRevision by remember { mutableStateOf(0) }
+    var credentialsLoading by remember { mutableStateOf(false) }
+    val normalizedUrl = normalizeServerUrl(serverUrl)
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var localErrorResId by rememberSaveable { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(settings.serverUrl) {
         if (serverUrl.isBlank()) {
             serverUrl = settings.serverUrl
+        }
+    }
+
+    LaunchedEffect(normalizedUrl) {
+        val target = normalizedUrl ?: return@LaunchedEffect
+        val revision = credentialRevision
+        credentialsLoading = true
+        try {
+            val saved = viewModel.savedCredential(target)
+            // Do not overwrite manual edits made while DataStore/Keystore was loading.
+            if (normalizeServerUrl(serverUrl) == target && credentialRevision == revision) {
+                if (saved != null) {
+                    identifier = saved.identifier
+                    password = saved.password.orEmpty()
+                    identifierAutofilled = true
+                    passwordAutofilled = saved.password != null
+                }
+                rememberPassword = saved?.rememberPassword ?: true
+            }
+        } finally {
+            credentialsLoading = false
         }
     }
 
@@ -98,7 +133,21 @@ private fun AuthContent(
         ) {
             CoLinkTextField(
                 value = serverUrl,
-                onValueChange = { serverUrl = it },
+                onValueChange = {
+                    if (normalizeServerUrl(it) != normalizeServerUrl(serverUrl)) {
+                        // Clear autofilled credentials synchronously, including invalid intermediate URLs.
+                        // Preserve new manual input while the user continues editing an unknown server URL.
+                        if (passwordAutofilled) password = ""
+                        if (identifierAutofilled) identifier = ""
+                        passwordAutofilled = false
+                        identifierAutofilled = false
+                        rememberPassword = true
+                        passwordVisible = false
+                        credentialRevision++
+                    }
+                    serverUrl = it
+                },
+                enabled = !uiState.loading,
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.server_url_label)) },
                 leadingIcon = { Icon(Icons.Default.Dns, contentDescription = null) },
@@ -111,8 +160,9 @@ private fun AuthContent(
 
             CoLinkTextField(
                 value = identifier,
-                onValueChange = { identifier = it },
-                modifier = Modifier.fillMaxWidth(),
+                onValueChange = { identifier = it; identifierAutofilled = false; credentialRevision++ },
+                enabled = !uiState.loading,
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username },
                 label = { Text(stringResource(R.string.email_or_username_label)) },
                 leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -121,8 +171,9 @@ private fun AuthContent(
 
             CoLinkTextField(
                 value = password,
-                onValueChange = { password = it },
-                modifier = Modifier.fillMaxWidth(),
+                onValueChange = { password = it; passwordAutofilled = false; credentialRevision++ },
+                enabled = !uiState.loading,
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
                 label = { Text(stringResource(R.string.password_label)) },
                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -140,6 +191,19 @@ private fun AuthContent(
                 },
                 singleLine = true,
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().toggleable(
+                    value = rememberPassword,
+                    enabled = !uiState.loading,
+                    role = Role.Checkbox,
+                    onValueChange = { rememberPassword = it; credentialRevision++ },
+                ).padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = rememberPassword, onCheckedChange = null, enabled = !uiState.loading)
+                Text(stringResource(R.string.remember_password), modifier = Modifier.padding(start = 8.dp))
+            }
 
             val errorMsg = when {
                 localErrorResId != null -> stringResource(localErrorResId!!)
@@ -164,9 +228,9 @@ private fun AuthContent(
                                 return@Button
                             }
                             val normalizedServerUrl = normalizeServerUrl(serverUrl) ?: return@Button
-                            viewModel.login(normalizedServerUrl, identifier, password)
+                            viewModel.login(normalizedServerUrl, identifier, password, rememberPassword)
                         },
-                        enabled = !uiState.loading,
+                        enabled = !uiState.loading && !credentialsLoading,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
                     ) {
@@ -199,9 +263,9 @@ private fun AuthContent(
                             return@Button
                         }
                         val normalizedServerUrl = normalizeServerUrl(serverUrl) ?: return@Button
-                        viewModel.login(normalizedServerUrl, identifier, password)
+                        viewModel.login(normalizedServerUrl, identifier, password, rememberPassword)
                     },
-                    enabled = !uiState.loading,
+                    enabled = !uiState.loading && !credentialsLoading,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(24.dp),
                 ) {

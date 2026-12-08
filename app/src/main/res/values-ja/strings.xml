@@ -815,4 +815,8 @@
     <string name="err_transfer_route_unsupported">この転送経路は対応していません。</string>
     <string name="err_transfer_source_changed">転送中に送信元ファイルが変更されました。</string>
     <string name="err_transfer_write_failed">受信した項目を保存できませんでした。</string>
+    <string name="remember_password">パスワードを保存</string>
+    <string name="switch_server_title">サーバーを切り替えますか？</string>
+    <string name="switch_server_message">サーバーを切り替えると、現在のアカウントからログアウトし、クラウド接続が切断されます。</string>
+    <string name="switch_server_confirm">切り替える</string>
 </resources>

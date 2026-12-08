@@ -817,4 +817,8 @@
     <string name="err_transfer_route_unsupported">This transfer route is not supported.</string>
     <string name="err_transfer_source_changed">A source file changed during transfer.</string>
     <string name="err_transfer_write_failed">The received items could not be saved.</string>
+    <string name="remember_password">Remember password</string>
+    <string name="switch_server_title">Switch server?</string>
+    <string name="switch_server_message">Switching servers will sign you out and disconnect the current cloud connection.</string>
+    <string name="switch_server_confirm">Switch server</string>
 </resources>
