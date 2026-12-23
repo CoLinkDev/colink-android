@@ -163,6 +163,10 @@
     <string name="update_installing">インストーラーを開いています...</string>
     <string name="update_download_failed">更新をダウンロードできませんでした。もう一度お試しください。</string>
     <string name="update_later_btn">後で</string>
+    <string name="update_latest_badge">最新</string>
+    <plurals name="update_versions_summary">
+        <item quantity="other">現在 %1$s → 最新 %2$s · 全 %3$d バージョン</item>
+    </plurals>
     <string name="update_check_btn">更新を確認</string>
     <string name="update_check_description">新しいバージョンが利用可能か確認します</string>
     <string name="update_checking_btn">確認中...</string>

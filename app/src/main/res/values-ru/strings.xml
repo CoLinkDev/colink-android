@@ -163,6 +163,13 @@
     <string name="update_installing">Открывается установщик...</string>
     <string name="update_download_failed">Не удалось скачать обновление. Повторите попытку.</string>
     <string name="update_later_btn">Позже</string>
+    <string name="update_latest_badge">Последняя</string>
+    <plurals name="update_versions_summary">
+        <item quantity="one">Текущая %1$s → последняя %2$s · %3$d версия</item>
+        <item quantity="few">Текущая %1$s → последняя %2$s · %3$d версии</item>
+        <item quantity="many">Текущая %1$s → последняя %2$s · %3$d версий</item>
+        <item quantity="other">Текущая %1$s → последняя %2$s · %3$d версии</item>
+    </plurals>
     <string name="update_check_btn">Проверить обновления</string>
     <string name="update_check_description">Проверить наличие новой версии</string>
     <string name="update_checking_btn">Проверка...</string>

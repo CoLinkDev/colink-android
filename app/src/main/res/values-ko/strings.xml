@@ -163,6 +163,10 @@
     <string name="update_installing">설치 프로그램을 여는 중...</string>
     <string name="update_download_failed">업데이트를 다운로드할 수 없습니다. 다시 시도하세요.</string>
     <string name="update_later_btn">나중에</string>
+    <string name="update_latest_badge">최신</string>
+    <plurals name="update_versions_summary">
+        <item quantity="other">현재 %1$s → 최신 %2$s · 총 %3$d개 버전</item>
+    </plurals>
     <string name="update_check_btn">업데이트 확인</string>
     <string name="update_check_description">새 버전을 사용할 수 있는지 확인합니다</string>
     <string name="update_checking_btn">확인 중...</string>

@@ -5,6 +5,14 @@ data class AppUpdate(
     val releaseNotes: String,
     val publishedAt: String,
     val assets: List<AppUpdateAsset>,
+    /** Versions from the latest release down to the one after the installed version, newest first. */
+    val releases: List<AppReleaseNotes>,
+)
+
+data class AppReleaseNotes(
+    val version: String,
+    val releaseNotes: String,
+    val publishedAt: String,
 )
 
 data class AppUpdateAsset(

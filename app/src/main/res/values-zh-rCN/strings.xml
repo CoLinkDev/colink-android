@@ -163,6 +163,10 @@
     <string name="update_installing">正在打开安装程序...</string>
     <string name="update_download_failed">更新下载失败，请重试。</string>
     <string name="update_later_btn">稍后</string>
+    <string name="update_latest_badge">最新</string>
+    <plurals name="update_versions_summary">
+        <item quantity="other">当前 %1$s → 最新 %2$s · 共 %3$d 个版本</item>
+    </plurals>
     <string name="update_check_btn">检查更新</string>
     <string name="update_check_description">检查是否有新版本可用</string>
     <string name="update_checking_btn">正在检查...</string>

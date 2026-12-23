@@ -1,5 +1,6 @@
 package com.colink.android.data.remote.dto
 
+import com.colink.android.domain.model.AppReleaseNotes
 import com.colink.android.domain.model.AppUpdate
 import com.colink.android.domain.model.AppUpdateAsset
 import kotlinx.serialization.Serializable
@@ -8,6 +9,15 @@ import kotlinx.serialization.Serializable
 data class UpdateCheckResponseDto(
     val hasUpdate: Boolean,
     val latest: UpdateReleaseDto? = null,
+    /** Missing on servers that predate the field. */
+    val releases: List<UpdateReleaseNotesDto>? = null,
+)
+
+@Serializable
+data class UpdateReleaseNotesDto(
+    val version: String,
+    val releaseNotes: String = "",
+    val publishedAt: String,
 )
 
 @Serializable
@@ -26,11 +36,18 @@ data class UpdateAssetDto(
     val sha256: String? = null,
 )
 
-fun UpdateReleaseDto.toDomain(baseUrl: String): AppUpdate =
+fun UpdateReleaseDto.toDomain(
+    baseUrl: String,
+    releases: List<UpdateReleaseNotesDto>? = null,
+): AppUpdate =
     AppUpdate(
         version = version,
         releaseNotes = releaseNotes,
         publishedAt = publishedAt,
+        releases = releases
+            ?.takeIf { it.isNotEmpty() }
+            ?.map { AppReleaseNotes(it.version, it.releaseNotes, it.publishedAt) }
+            ?: listOf(AppReleaseNotes(version, releaseNotes, publishedAt)),
         assets = assets.map { asset ->
             AppUpdateAsset(
                 name = asset.name,

@@ -3,31 +3,41 @@ package com.colink.android.ui.components
 import android.text.method.LinkMovementMethod
 import android.util.TypedValue
 import android.widget.TextView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,10 +48,17 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.colink.android.BuildConfig
 import com.colink.android.R
+import com.colink.android.domain.model.AppReleaseNotes
 import com.colink.android.domain.model.AppUpdate
 import com.colink.android.domain.model.UpdateDownloadState
 import com.colink.android.util.isBreakingVersionUpdate
+import com.colink.android.util.localizeReleaseNotes
 import io.noties.markwon.Markwon
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
 @Composable
 fun AppUpdateDialog(
@@ -59,8 +76,11 @@ fun AppUpdateDialog(
     val installing = downloadState is UpdateDownloadState.Installing
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnInstallerReturned = rememberUpdatedState(onInstallerReturned)
-    val releaseNotes = current.releaseNotes.trim().ifBlank {
-        stringResource(R.string.update_available_body, current.version)
+    val emptyNotes = stringResource(R.string.update_available_body, current.version)
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    // Each version starts expanded or collapsed per its position; only the latest is expanded at first.
+    val expandedVersions = remember(current.version) {
+        mutableStateListOf<String>().apply { current.releases.firstOrNull()?.let { add(it.version) } }
     }
 
     DisposableEffect(lifecycleOwner, installing) {
@@ -109,18 +129,44 @@ fun AppUpdateDialog(
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 Text(
-                    text = stringResource(R.string.update_available_body, current.version),
+                    text = pluralStringResource(
+                        R.plurals.update_versions_summary,
+                        current.releases.size,
+                        "v${BuildConfig.VERSION_NAME}",
+                        "v${current.version}",
+                        current.releases.size,
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Box(
+                LazyColumn(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                        .fillMaxWidth(),
                 ) {
-                    MarkdownReleaseNotes(releaseNotes)
+                    itemsIndexed(current.releases, key = { _, release -> release.version }) { index, release ->
+                        val expanded = release.version in expandedVersions
+                        ContentGroupItem(
+                            isFirst = index == 0,
+                            isLast = index == current.releases.lastIndex,
+                        ) {
+                            ReleaseNotesItem(
+                                release = release,
+                                latest = index == 0,
+                                expanded = expanded,
+                                notes = localizeReleaseNotes(release.releaseNotes, locale).ifBlank { emptyNotes },
+                                locale = locale,
+                                onToggle = {
+                                    if (expanded) {
+                                        expandedVersions.remove(release.version)
+                                    } else {
+                                        expandedVersions.add(release.version)
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
                 when (downloadState) {
                     is UpdateDownloadState.Downloading -> {
@@ -177,6 +223,72 @@ fun AppUpdateDialog(
         }
     }
 }
+
+@Composable
+private fun ReleaseNotesItem(
+    release: AppReleaseNotes,
+    latest: Boolean,
+    expanded: Boolean,
+    notes: String,
+    locale: Locale,
+    onToggle: () -> Unit,
+) {
+    val chevronRotation by animateFloatAsState(if (expanded) 180f else 0f, label = "releaseChevron")
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "v${release.version}",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (latest) {
+                        BadgeChip(
+                            text = stringResource(R.string.update_latest_badge),
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
+                }
+                formatReleaseDate(release.publishedAt, locale)?.let { date ->
+                    Text(
+                        text = date,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Default.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.rotate(chevronRotation),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                MarkdownReleaseNotes(notes)
+            }
+        }
+    }
+}
+
+private fun formatReleaseDate(publishedAt: String, locale: Locale): String? =
+    runCatching {
+        OffsetDateTime.parse(publishedAt)
+            .atZoneSameInstant(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+    }.getOrNull()
 
 @Composable
 private fun MarkdownReleaseNotes(markdown: String) {

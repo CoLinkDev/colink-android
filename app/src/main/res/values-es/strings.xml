@@ -163,6 +163,11 @@
     <string name="update_installing">Abriendo instalador...</string>
     <string name="update_download_failed">No se pudo descargar la actualización. Inténtalo de nuevo.</string>
     <string name="update_later_btn">Más tarde</string>
+    <string name="update_latest_badge">Más reciente</string>
+    <plurals name="update_versions_summary">
+        <item quantity="one">Actual %1$s → más reciente %2$s · %3$d versión</item>
+        <item quantity="other">Actual %1$s → más reciente %2$s · %3$d versiones</item>
+    </plurals>
     <string name="update_check_btn">Buscar actualizaciones</string>
     <string name="update_check_description">Comprueba si hay una versión más reciente disponible</string>
     <string name="update_checking_btn">Buscando...</string>

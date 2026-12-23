@@ -57,7 +57,7 @@ class UpdateRepositoryImpl @Inject constructor(
             if (!response.hasUpdate) {
                 null
             } else {
-                response.latest?.toDomain(settings.serverUrl)
+                response.latest?.toDomain(settings.serverUrl, response.releases)
             }
         }
 

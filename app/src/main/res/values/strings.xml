@@ -163,6 +163,11 @@
     <string name="update_installing">Opening installer...</string>
     <string name="update_download_failed">Unable to download the update. Try again.</string>
     <string name="update_later_btn">Later</string>
+    <string name="update_latest_badge">Latest</string>
+    <plurals name="update_versions_summary">
+        <item quantity="one">Current %1$s → latest %2$s · %3$d version</item>
+        <item quantity="other">Current %1$s → latest %2$s · %3$d versions</item>
+    </plurals>
     <string name="update_check_btn">Check for Updates</string>
     <string name="update_check_description">Check whether a newer version is available</string>
     <string name="update_checking_btn">Checking...</string>
