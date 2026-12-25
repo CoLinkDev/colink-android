@@ -134,12 +134,16 @@ class FileV4HttpClient @Inject constructor(
                     staging.restartFile(index)
                     offset = 0
                 }
-                val etag = "\"$expected-${requireNotNull(entry.mtime)}\""
+                val requestValidator = if (offset > 0) staging.validator(index) else null
+                if (offset > 0 && requestValidator == null) {
+                    staging.restartFile(index)
+                    offset = 0
+                }
                 val request = authorizedRequest("$origin/transfer/v4/$sessionId/files/$index", token)
                     .apply {
-                        if (offset > 0) {
+                        if (offset > 0 && requestValidator != null) {
                             header("Range", "bytes=$offset-")
-                            header("If-Range", etag)
+                            header("If-Range", requestValidator)
                         }
                     }
                     .build()
@@ -153,6 +157,7 @@ class FileV4HttpClient @Inject constructor(
                         else -> throw IOException("File $index returned HTTP ${response.code}")
                     }
                     val body = response.body ?: throw IOException("File $index response has no body")
+                    val responseValidator = response.header("ETag")?.takeIf(::isStrongEtag)
                     if (response.code == 206) {
                         val expectedLength = expected - offset
                         val expectedRange = "bytes $offset-${expected - 1}/$expected"
@@ -161,6 +166,10 @@ class FileV4HttpClient @Inject constructor(
                         ) {
                             throw IOException("File $index returned an invalid range")
                         }
+                        if (requestValidator == null || responseValidator != requestValidator) {
+                            staging.restartFile(index)
+                            throw IOException("File $index returned a mismatched validator")
+                        }
                     }
                     val append = response.code == 206 && offset > 0
                     if (!append && offset > 0) {
@@ -168,6 +177,11 @@ class FileV4HttpClient @Inject constructor(
                         offset = 0
                     }
                     staging.openFile(index, append).use { output ->
+                        if (responseValidator != null) {
+                            staging.rememberValidator(index, responseValidator)
+                        } else {
+                            staging.clearValidator(index)
+                        }
                         body.byteStream().use { input ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                             var fileBytes = offset
@@ -261,6 +275,9 @@ class FileV4HttpClient @Inject constructor(
         .url(url)
         .header("Authorization", "Bearer $token")
         .header("Accept-Encoding", "identity")
+
+    private fun isStrongEtag(value: String): Boolean =
+        value.length >= 2 && value.startsWith('"') && value.endsWith('"') && !value.startsWith("W/")
 
     private fun readBounded(input: java.io.InputStream, maximum: Int): ByteArray {
         val output = ByteArrayOutputStream()

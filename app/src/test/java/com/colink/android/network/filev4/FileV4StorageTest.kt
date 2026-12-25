@@ -6,6 +6,7 @@ import java.util.UUID
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -265,6 +266,31 @@ class FileV4StorageTest {
             assertEquals("colink:transfer.destination_exists.v1", publication.reason)
             assertEquals("colink:transfer.destination_exists.v1", buildFileV4Result("session", "message", publication).reason)
             assertFalse(File(destination, "metadata (1).bin").exists())
+        } finally {
+            destination.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun validatorIsRememberedAndClearedOnRestartOrOverwrite() {
+        val destination = Files.createTempDirectory("file-v4-validator").toFile()
+        val manifest = FileV4Manifest(
+            listOf(FileV4ManifestEntry("a.bin", "file", 6, 1, "none:none")),
+        )
+        try {
+            val staging = FileV4DownloadsStorage(destination).createSession(UUID.randomUUID().toString(), manifest)
+            assertNull(staging.validator(0))
+            staging.openFile(0, append = false).use { it.write(byteArrayOf(1, 2, 3)) }
+            staging.rememberValidator(0, "\"abc\"")
+            assertEquals("\"abc\"", staging.validator(0))
+
+            staging.openFile(0, append = false).use { it.write(byteArrayOf(4, 5, 6)) }
+            assertNull(staging.validator(0))
+
+            staging.rememberValidator(0, "\"def\"")
+            staging.restartFile(0)
+            assertNull(staging.validator(0))
+            assertEquals(0L, staging.stagedLength(0))
         } finally {
             destination.deleteRecursively()
         }

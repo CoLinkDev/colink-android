@@ -43,6 +43,7 @@ class FileV4StagingSession internal constructor(
     private val completed = hashSetOf<Int>()
     private val created = hashSetOf<Int>()
     private val checksumFailures = hashMapOf<Int, Int>()
+    private val validators = hashMapOf<Int, String>()
     private val highestWrittenOffsets = LongArray(manifest.entries.size)
     private var receivedBytes = 0L
     private var publicationStarted = false
@@ -104,6 +105,19 @@ class FileV4StagingSession internal constructor(
         return true
     }
 
+    @Synchronized
+    fun validator(index: Int): String? = validators[index]
+
+    @Synchronized
+    fun rememberValidator(index: Int, etag: String) {
+        validators[index] = etag
+    }
+
+    @Synchronized
+    fun clearValidator(index: Int) {
+        validators.remove(index)
+    }
+
     fun restartFile(index: Int): Unit = fileV4StorageWrite {
         if (index in created) {
             val file = stagedFile(index)
@@ -111,6 +125,7 @@ class FileV4StagingSession internal constructor(
             created -= index
         }
         completed -= index
+        clearValidator(index)
     }
 
     fun verifyChecksum(index: Int): Boolean {

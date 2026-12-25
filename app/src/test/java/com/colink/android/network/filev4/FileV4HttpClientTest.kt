@@ -2,6 +2,7 @@ package com.colink.android.network.filev4
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -12,6 +13,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
@@ -254,7 +256,210 @@ class FileV4HttpClientTest {
     }
 
     @Test
-    fun resumesFileWithRangeAndIfRange() = runBlocking {
+    fun resumesFileWithSenderProvidedHexEtag() = runBlocking {
+        val fileSize = 1024 * 1024 + 1
+        val etag = "\"0000000000100001-000000000000002a\""
+        val bytes = ByteArray(fileSize) { (it % 251).toByte() }
+        val manifest = FileV4Manifest(
+            listOf(FileV4ManifestEntry("large.bin", "file", fileSize.toLong(), 42, "none:none")),
+        )
+        val destination = Files.createTempDirectory("file-v4-http-hex-etag").toFile()
+        val staging = FileV4DownloadsStorage(destination).createSession(UUID.randomUUID().toString(), manifest)
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("ETag", etag)
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                .setBody(Buffer().write(bytes)),
+        )
+        server.start()
+        try {
+            val client = FileV4HttpClient(OkHttpClient())
+            val origin = server.url("/").toString().trimEnd('/')
+            val sessionId = UUID.randomUUID().toString()
+            val firstError = runCatching {
+                client.download(OkHttpClient(), origin, sessionId, "token", staging) {}
+            }.exceptionOrNull()
+            assertTrue(firstError is IOException)
+            val partialLength = staging.stagedLength(0).toInt()
+            assertTrue("Expected partial download, got $partialLength", partialLength in 1 until fileSize)
+            assertEquals(etag, staging.validator(0))
+            assertNull(server.takeRequest().getHeader("Range"))
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("ETag", etag)
+                    .setHeader("Content-Length", fileSize - partialLength)
+                    .setHeader("Content-Range", "bytes $partialLength-${fileSize - 1}/$fileSize")
+                    .setBody(Buffer().write(bytes, partialLength, fileSize - partialLength)),
+            )
+            var progress = 0L
+            client.download(OkHttpClient(), origin, sessionId, "token", staging) { progress = it }
+
+            val resumedRequest = server.takeRequest()
+            assertEquals("bytes=$partialLength-", resumedRequest.getHeader("Range"))
+            assertEquals(etag, resumedRequest.getHeader("If-Range"))
+            assertTrue(staging.isComplete(0))
+            assertEquals(fileSize.toLong(), progress)
+            assertArrayEquals(bytes, staging.stagingDirectory.resolve("large.bin").readBytes())
+        } finally {
+            server.shutdown()
+            destination.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restartsFromZeroWhenInitialResponseOmitsEtag() = runBlocking {
+        val fileSize = 1024 * 1024 + 1
+        val bytes = ByteArray(fileSize) { (it % 251).toByte() }
+        val manifest = FileV4Manifest(
+            listOf(FileV4ManifestEntry("large.bin", "file", fileSize.toLong(), 42, "none:none")),
+        )
+        val destination = Files.createTempDirectory("file-v4-http-no-etag").toFile()
+        val staging = FileV4DownloadsStorage(destination).createSession(UUID.randomUUID().toString(), manifest)
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                .setBody(Buffer().write(bytes)),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(Buffer().write(bytes)),
+        )
+        server.start()
+        try {
+            val client = FileV4HttpClient(OkHttpClient())
+            val origin = server.url("/").toString().trimEnd('/')
+            val sessionId = UUID.randomUUID().toString()
+            val firstError = runCatching {
+                client.download(OkHttpClient(), origin, sessionId, "token", staging) {}
+            }.exceptionOrNull()
+            assertTrue(firstError is IOException)
+            assertTrue(staging.stagedLength(0) in 1 until fileSize.toLong())
+            assertNull(staging.validator(0))
+            server.takeRequest()
+
+            client.download(OkHttpClient(), origin, sessionId, "token", staging) {}
+            val secondRequest = server.takeRequest()
+            assertNull(secondRequest.getHeader("Range"))
+            assertNull(secondRequest.getHeader("If-Range"))
+            assertTrue(staging.isComplete(0))
+            assertArrayEquals(bytes, staging.stagingDirectory.resolve("large.bin").readBytes())
+        } finally {
+            server.shutdown()
+            destination.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ignoresWeakEtagAndRestartsFromZero() = runBlocking {
+        val fileSize = 1024 * 1024 + 1
+        val bytes = ByteArray(fileSize) { (it % 251).toByte() }
+        val manifest = FileV4Manifest(
+            listOf(FileV4ManifestEntry("large.bin", "file", fileSize.toLong(), 42, "none:none")),
+        )
+        val destination = Files.createTempDirectory("file-v4-http-weak-etag").toFile()
+        val staging = FileV4DownloadsStorage(destination).createSession(UUID.randomUUID().toString(), manifest)
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("ETag", "W/\"0000000000100001-000000000000002a\"")
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                .setBody(Buffer().write(bytes)),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(Buffer().write(bytes)),
+        )
+        server.start()
+        try {
+            val client = FileV4HttpClient(OkHttpClient())
+            val origin = server.url("/").toString().trimEnd('/')
+            val sessionId = UUID.randomUUID().toString()
+            val firstError = runCatching {
+                client.download(OkHttpClient(), origin, sessionId, "token", staging) {}
+            }.exceptionOrNull()
+            assertTrue(firstError is IOException)
+            assertTrue(staging.stagedLength(0) in 1 until fileSize.toLong())
+            assertNull(staging.validator(0))
+            server.takeRequest()
+
+            client.download(OkHttpClient(), origin, sessionId, "token", staging) {}
+            val secondRequest = server.takeRequest()
+            assertNull(secondRequest.getHeader("Range"))
+            assertNull(secondRequest.getHeader("If-Range"))
+            assertTrue(staging.isComplete(0))
+            assertArrayEquals(bytes, staging.stagingDirectory.resolve("large.bin").readBytes())
+        } finally {
+            server.shutdown()
+            destination.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rejectsPartialResponseWithMismatchedEtagAndClearsStaging() = runBlocking {
+        val fileSize = 1024 * 1024 + 1
+        val etag = "\"0000000000100001-000000000000002a\""
+        val bytes = ByteArray(fileSize) { (it % 251).toByte() }
+        val manifest = FileV4Manifest(
+            listOf(FileV4ManifestEntry("large.bin", "file", fileSize.toLong(), 42, "none:none")),
+        )
+        val destination = Files.createTempDirectory("file-v4-http-mismatch-etag").toFile()
+        val staging = FileV4DownloadsStorage(destination).createSession(UUID.randomUUID().toString(), manifest)
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("ETag", etag)
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                .setBody(Buffer().write(bytes)),
+        )
+        server.start()
+        try {
+            val client = FileV4HttpClient(OkHttpClient())
+            val origin = server.url("/").toString().trimEnd('/')
+            val sessionId = UUID.randomUUID().toString()
+            val firstError = runCatching {
+                client.download(OkHttpClient(), origin, sessionId, "token", staging) {}
+            }.exceptionOrNull()
+            assertTrue(firstError is IOException)
+            val partialLength = staging.stagedLength(0).toInt()
+            assertTrue(partialLength in 1 until fileSize)
+            assertEquals(etag, staging.validator(0))
+            server.takeRequest()
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("ETag", "\"different-etag\"")
+                    .setHeader("Content-Length", fileSize - partialLength)
+                    .setHeader("Content-Range", "bytes $partialLength-${fileSize - 1}/$fileSize")
+                    .setBody(Buffer().write(bytes, partialLength, fileSize - partialLength)),
+            )
+            val error = runCatching {
+                client.download(OkHttpClient(), origin, sessionId, "token", staging) {}
+            }.exceptionOrNull()
+            assertTrue(error is IOException)
+            val resumedRequest = server.takeRequest()
+            assertEquals("bytes=$partialLength-", resumedRequest.getHeader("Range"))
+            assertEquals(etag, resumedRequest.getHeader("If-Range"))
+            assertEquals(0L, staging.stagedLength(0))
+            assertNull(staging.validator(0))
+        } finally {
+            server.shutdown()
+            destination.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun partialFileWithoutValidatorRestartsFromZeroWithoutRangeHeaders() = runBlocking {
         val fileSize = 1024 * 1024 + 1
         val bytes = ByteArray(fileSize) { (it % 251).toByte() }
         val manifest = FileV4Manifest(
@@ -266,13 +471,11 @@ class FileV4HttpClientTest {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                assertEquals("bytes=3-", request.getHeader("Range"))
-                assertEquals("\"$fileSize-42\"", request.getHeader("If-Range"))
+                assertNull(request.getHeader("Range"))
+                assertNull(request.getHeader("If-Range"))
                 return MockResponse()
-                    .setResponseCode(206)
-                    .setHeader("Content-Length", fileSize - 3)
-                    .setHeader("Content-Range", "bytes 3-${fileSize - 1}/$fileSize")
-                    .setBody(Buffer().write(bytes, 3, fileSize - 3))
+                    .setResponseCode(200)
+                    .setBody(Buffer().write(bytes))
             }
         }
         server.start()
@@ -287,7 +490,7 @@ class FileV4HttpClientTest {
             ) { progress = it }
             assertTrue(staging.isComplete(0))
             assertEquals(fileSize.toLong(), progress)
-            assertTrue(staging.stagingDirectory.resolve("large.bin").readBytes().contentEquals(bytes))
+            assertArrayEquals(bytes, staging.stagingDirectory.resolve("large.bin").readBytes())
         } finally {
             server.shutdown()
             destination.deleteRecursively()
