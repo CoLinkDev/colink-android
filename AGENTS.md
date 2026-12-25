@@ -29,6 +29,10 @@ Unless specified otherwise by the user, build and run actions use the debug vari
   or extra layout containers in the title slot.
 
 
+## Commit Messages
+
+Write commit messages, both subject and body, in English and follow Conventional Commits (`type(scope): summary`).
+
 ## Release Tags
 
 Release tags MUST be annotated tags (`git tag -a v1.25.0 -m "Release v1.25.0"`), not lightweight tags.
